@@ -16,6 +16,7 @@ set -u
 DIR="app/robolectric-sdk-jars"
 GROUP_PATH="org/robolectric/android-all-instrumented"
 MIN_SIZE=52428800  # 50 МБ: настоящая джарка ~110 МБ, страница ошибки — килобайты
+mkdir -p "$DIR"
 
 MIRRORS=(
     "https://repo1.maven.org/maven2"
