@@ -29,6 +29,7 @@ import com.musicplayer.data.TransitionSettings
 import com.musicplayer.data.UserAlbum
 import com.musicplayer.data.lyrics.LyricsRepository
 import com.musicplayer.data.lyrics.LyricsState
+import com.musicplayer.data.log.AppLogger
 import com.musicplayer.data.lyrics.SyncedLine
 import com.musicplayer.data.player.DualPlayerEngine
 import com.musicplayer.data.player.TrackPreloader
@@ -385,6 +386,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             try { pendingVirtualizer?.enabled = _spatialAudio.value } catch (_: Exception) {}
             return
         }
+        AppLogger.d("Эффекты", "Готовлю EQ/Virtualizer заранее под сессию $sessionId")
         releasePendingEffects()
         try {
             pendingEqualizer = android.media.audiofx.Equalizer(0, sessionId).apply {
@@ -411,6 +413,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * в эффект-чейне (именно они давали «испорченный» звук после перехода).
      */
     private fun commitPreparedEffects() {
+        AppLogger.d("Эффекты", "Кроссфейд завершён: подмена пары эффектов в тихой точке")
         try { androidEqualizer?.release() } catch (_: Exception) {}
         try { androidVirtualizer?.release() } catch (_: Exception) {}
         androidEqualizer = pendingEqualizer
@@ -543,6 +546,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         // Load songs in background — use fast file storage when available,
         // fall back to legacy SharedPreferences on first run (migration)
         viewModelScope.launch(Dispatchers.IO) {
+            val loadTimer = AppLogger.beginTimer("Загрузка медиатеки")
             val saved: List<Song> = run {
                 // Fast path: file-based JSON (10–20× faster than SharedPrefs for big libraries)
                 val fromFile = SongsFileStorage.load(application)
@@ -571,6 +575,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 normalizeUserAlbums(_songs.value)
             }
 
+            loadTimer.finish("Медиатека", "в библиотеке треков: ${_songs.value.size}")
+            AppLogger.event("Медиатека", "Приложение готово")
             _splashLoadedCount.value = _splashTotalCount.value
             syncBridgeState()
             _isAppReady.value = true
@@ -585,9 +591,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addSongFromUri(uri: Uri, autoPlay: Boolean = false, onComplete: ((Song?) -> Unit)? = null) {
         viewModelScope.launch {
+            val resolveTimer = AppLogger.beginTimer("Определение музыки")
             val song = kotlinx.coroutines.withContext(Dispatchers.IO) {
                 repository.getSongFromUri(getApplication(), uri)
             }
+            resolveTimer.finish("Определение музыки", song?.let { "трек: ${it.title}" } ?: "трек не распознан")
 
             var targetSong: Song? = null
             if (song != null) {
@@ -615,6 +623,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun scanAndAddAllMusic(onComplete: (() -> Unit)? = null) {
         viewModelScope.launch(Dispatchers.IO) {
+            val rescanTimer = AppLogger.beginTimer("Сканирование медиатеки")
             val found    = repository.scanAllMusic(30_000L)
             val existingUris = _songs.value.map { it.uri }.toSet()
             // Also track file names of existing file:// URIs to block MediaStore duplicates
@@ -642,6 +651,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
             val newList = (refreshedSongs + newSongs).sortedBy { it.title }
             _songs.value = newList
+            rescanTimer.finish("Медиатека", "новых треков: ${newSongs.size}, всего: ${newList.size}")
             debouncedSaveSongs(newList)
             normalizeUserAlbums(newList)
             syncBridgeState()
@@ -654,7 +664,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * Avoids duplicates by checking the URI.
      */
     fun addDownloadedSong(song: Song) {
-        if (_songs.value.any { it.uri == song.uri }) return
+        if (_songs.value.any { it.uri == song.uri }) {
+            AppLogger.d("Медиатека", "Скачанный трек уже в библиотеке: ${song.title}")
+            return
+        }
+        AppLogger.event("Медиатека", "Добавлен скачанный трек: ${song.title}")
         val newList = (_songs.value + song).sortedBy { it.title }
         _songs.value = newList
         debouncedSaveSongs(newList)
@@ -665,6 +679,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeSong(song: Song) {
+        AppLogger.event("Медиатека", "Удалён трек: ${song.title}")
         val newList = _songs.value.toMutableList()
         val idx     = newList.indexOf(song)
         newList.remove(song)
@@ -1004,6 +1019,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         )
         val updated = (_userAlbums.value + album).sortedBy { it.name.lowercase() }
         persistUserAlbums(updated)
+        AppLogger.event("Плейлисты", "Создан плейлист «${album.name}» (треков: ${validSongIds.size})")
         return album
     }
 
@@ -1015,10 +1031,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             if (album.id == albumId) album.copy(name = trimmedName, updatedAt = now) else album
         }
         persistUserAlbums(updated)
+        AppLogger.event("Плейлисты", "Плейлист переименован в «$trimmedName»")
     }
 
     fun deleteUserAlbum(albumId: String) {
+        val removed = _userAlbums.value.firstOrNull { it.id == albumId }
         persistUserAlbums(_userAlbums.value.filterNot { it.id == albumId })
+        if (removed != null) AppLogger.event("Плейлисты", "Удалён плейлист «${removed.name}»")
     }
 
     fun replaceUserAlbumSongs(albumId: String, songIds: Collection<Long>, coverSongId: Long? = null) {
@@ -1048,6 +1067,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         persistUserAlbums(updated)
+        AppLogger.event("Плейлисты", "В «${albumNameById(albumId)}» добавлено треков: ${songIds.size}")
     }
 
     /**
@@ -1070,6 +1090,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         persistUserAlbums(updated)
+        AppLogger.event("Плейлисты", "Добавлено треков: ${songIds.size} в плейлисты (${wanted.size} шт.)")
     }
 
     fun removeSongsFromUserAlbum(albumId: String, songIds: Collection<Long>) {
@@ -1086,6 +1107,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         persistUserAlbums(updated)
+        AppLogger.event("Плейлисты", "Из «${albumNameById(albumId)}» убрано треков: ${songIds.size}")
     }
 
     fun setUserAlbumCover(albumId: String, songId: Long?) {
@@ -1333,6 +1355,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun startPlayback(song: Song, rememberHistory: Boolean = true, animateSwitch: Boolean? = null) {
+        AppLogger.event("Воспроизведение", "Переключение на «${song.title}» — ${song.artist}")
         if (rememberHistory) rememberPreviousTrack(song)
         // Переключение началось: целевой трек становится «якорем» очереди,
         // чтобы он не пропадал из списка до момента фактического старта.
@@ -1402,6 +1425,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun beginPlayback(song: Song, gen: Int, animateIn: Boolean, fadeMs: Long = manualSwitchFadeMs()) {
         val player = MediaPlayer()
+        val prepareTimer = AppLogger.beginTimer("Подготовка трека")
         try {
             player.setAudioAttributes(
                 AudioAttributes.Builder()
@@ -1415,6 +1439,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             val playUri = TrackPreloader.readyCachedFile(getApplication(), song.uri) ?: song.uri
             player.setDataSource(getApplication(), playUri)
         } catch (e: Exception) {
+            AppLogger.e("Воспроизведение", "Не удалось открыть источник «${song.title}»", e)
+            prepareTimer.cancel()
             e.printStackTrace()
             try { player.release() } catch (_: Exception) {}
             pendingQueueSongId = null   // трек не запустится — снимаем «якорь» очереди
@@ -1488,7 +1514,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 // Attach equalizer effects to the new MediaPlayer's audio session
                 try { attachEqualizerToSession(prepared.audioSessionId) } catch (_: Exception) {}
                 scheduleNextTransition(song)
+                prepareTimer.finish("Плеер", "трек запущен: ${song.title}")
             } catch (e: Exception) {
+                AppLogger.e("Воспроизведение", "Ошибка при запуске трека «${song.title}»", e)
                 e.printStackTrace()
                 showPlaybackErrorToast(e)
             }
@@ -1499,6 +1527,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             mediaPlayer = null
             _isPlaying.value = false
             stopProgressTracking()
+            AppLogger.e("Воспроизведение", "Ошибка декодера MediaPlayer (what=$what, extra=$extra) на «${song.title}»")
             showPlaybackErrorToast(RuntimeException("ошибка декодера (what=$what, extra=$extra)"))
             true
         }
@@ -1747,6 +1776,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                AppLogger.d("Аудиофокус", "LOSS_TRANSIENT: временный перехват фокуса")
                 if (_isPlaying.value) {
                     resumeOnFocusGain = true
                     pausePlaybackInternal(abandonFocus = false)
@@ -1756,6 +1786,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                AppLogger.d("Аудиофокус", "LOSS_TRANSIENT_CAN_DUCK: приглушение громкости")
                 // Короткий фон (звук уведомления): приглушаемся, не останавливаясь.
                 // Только через движок: мастер и предзагруженный плеер там оба,
                 // и двойного умножения громкости не будет.
@@ -1765,6 +1796,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
+                AppLogger.d("Аудиофокус", "GAIN: фокус вернулся")
                 if (duckedByFocus) {
                     duckedByFocus = false
                     if (_isPlaying.value) applyPlaybackVolume(1f)
@@ -1778,6 +1810,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS -> {
+                AppLogger.d("Аудиофокус", "LOSS: фокус забран надолго (другой плеер)")
                 // Фокус надолго забрал другой плеер — встаём без автопродолжения.
                 resumeOnFocusGain = false
                 if (_isPlaying.value) pausePlaybackInternal(abandonFocus = false)
@@ -1809,6 +1842,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     /** Внутренняя пауза без тоггла. [abandonFocus] — отдавать ли фокус системе. */
     private fun pausePlaybackInternal(abandonFocus: Boolean) {
         val player = mediaPlayer ?: return
+        AppLogger.d("Воспроизведение", "Пауза (abandonFocus=$abandonFocus)")
         flushStatsIfNeeded()
         dualEngine.pause()
         try { if (player.isPlaying) player.pause() } catch (_: Exception) {}
@@ -1822,6 +1856,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     /** Внутренний старт/возобновление без тоггла. */
     private fun resumePlaybackInternal() {
         val player = mediaPlayer ?: return
+        AppLogger.d("Воспроизведение", "Возобновление воспроизведения")
         requestAudioFocusIfNeeded()
         dualEngine.resume()
         try { player.start() } catch (_: Exception) {}
@@ -1839,6 +1874,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun togglePlayPause() {
+        AppLogger.d("Воспроизведение", if (_isPlaying.value) "Пауза (кнопка)" else "Продолжить (кнопка)")
         if (_isPlaying.value) {
             pausePlaybackInternal(abandonFocus = true)
         } else {
@@ -1877,6 +1913,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun seekTo(position: Long) {
+        AppLogger.d("Воспроизведение", "Перемотка: ${position / 1000} с")
         // Перемотка прерывает запланированный переход
         transitionCtrl.cancelPendingTransition()
         // Перемотка посреди фейда переключения отменяет сам фейд: пользователь
@@ -1945,6 +1982,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     LyricsState.NotFound
                 }
             } catch (e: Exception) {
+                AppLogger.e("Тексты", "Не удалось получить текст для «${song.title}»", e)
                 _lyricsState.value = LyricsState.Error(e.message ?: "Ошибка поиска")
             }
         }
@@ -1969,7 +2007,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 !cacheFile.exists()
             }
 
-            if (toFetch.isEmpty()) return@launch
+            if (toFetch.isEmpty()) {
+                AppLogger.d("Тексты", "Все тексты уже в кэше — фоновая загрузка не нужна")
+                return@launch
+            }
+            AppLogger.i("Тексты", "Фоновая загрузка текстов: ${toFetch.size} треков")
 
             // Грузим по одной с задержкой чтобы не нагружать сеть
             toFetch.forEach { song ->
@@ -2002,6 +2044,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     LyricsState.NotFound
                 }
             } catch (e: Exception) {
+                AppLogger.e("Тексты", "Не удалось обновить текст для «${song.title}»", e)
                 _lyricsState.value = LyricsState.Error(e.message ?: "Ошибка поиска")
             }
         }
@@ -2046,7 +2089,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleFavourite(songId: Long) {
         val current = _favourites.value.toMutableSet()
-        if (songId in current) current.remove(songId) else current.add(songId)
+        val songTitle = _songs.value.firstOrNull { it.id == songId }?.title ?: "#$songId"
+        if (songId in current) {
+            current.remove(songId)
+            AppLogger.event("Избранное", "Убрано из избранного: $songTitle")
+        } else {
+            current.add(songId)
+            AppLogger.event("Избранное", "Добавлено в избранное: $songTitle")
+        }
         _favourites.value = current
         prefs.saveFavourites(current)
     }
@@ -2095,6 +2145,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             persistUserAlbums(normalized)
         }
     }
+
+    /** Имя плейлиста по id — для понятных записей в журнале. */
+    private fun albumNameById(albumId: String): String =
+        _userAlbums.value.firstOrNull { it.id == albumId }?.name ?: albumId
 
     private fun persistUserAlbums(albums: List<UserAlbum>) {
         val normalized = albums
@@ -2152,6 +2206,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * тогда плавная ручная анимация НЕ применяется, смена идёт как обычно.
      */
     fun playNext(manual: Boolean = true) {
+        AppLogger.event("Воспроизведение", "Следующий трек (${if (manual) "вручную" else "автоматически"})")
         // null = брать настройку manualSwitchAnimation; false = точно резко.
         val animateSwitch = if (manual) null else false
         // Если только что ушли назад по истории — «Следующий» сначала проходит ПРЯМО
@@ -2224,6 +2279,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playPrevious() {
+        AppLogger.event("Воспроизведение", "Предыдущий трек")
         // Keep the familiar player behaviour: pressing Previous near the start goes back
         // through listening history; while a track is already playing, restart it first.
         if (_currentPosition.value > 3000L) {
@@ -2287,6 +2343,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (updated.shuffleEnabled) {
             resetShuffleState()
         }
+        AppLogger.event("Воспроизведение", "Shuffle ${if (updated.shuffleEnabled) "включён" else "выключен"}")
     }
 
     fun toggleRepeat() {
@@ -2299,6 +2356,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         _settings.value = updated
         prefs.saveSettings(updated)
         mediaPlayer?.isLooping = (next == RepeatMode.ONE)
+        AppLogger.event("Воспроизведение", "Режим повтора: ${next.name}")
     }
 
     fun updateSettings(settings: PlayerSettings) {
@@ -2314,6 +2372,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (switchFadeJob?.isActive == true) return
         if (dualEngine.isTransitionRunning()) return
         flushStatsIfNeeded()
+        AppLogger.d("Воспроизведение", "Трек доиграл до конца: ${_currentSong.value?.title ?: "?"}")
         when (_settings.value.repeatMode) {
             RepeatMode.ONE  -> { mediaPlayer?.seekTo(0); mediaPlayer?.start(); startProgressTracking() }
             RepeatMode.ALL  -> playNext(manual = false)
@@ -2487,6 +2546,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Скрыть трек из библиотеки (без удаления файла) */
     fun hideSong(song: Song) {
+        AppLogger.event("Медиатека", "Трек скрыт: ${song.title}")
         val updated = _songs.value.map {
             if (it.id == song.id) it.copy(isHidden = true) else it
         }
@@ -2496,6 +2556,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Показать скрытый трек */
     fun unhideSong(song: Song) {
+        AppLogger.event("Медиатека", "Трек возвращён из скрытых: ${song.title}")
         val updated = _songs.value.map {
             if (it.id == song.id) it.copy(isHidden = false) else it
         }

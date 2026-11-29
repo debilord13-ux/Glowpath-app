@@ -70,6 +70,7 @@ object GeniusApiService {
 
         } catch (e: Exception) {
             Log.e(TAG, "Error searching Genius: ${e.message}")
+            com.musicplayer.data.log.AppLogger.e("Тексты", "Ошибка поиска Genius: ${e.message}")
             null
         }
     }
@@ -112,6 +113,7 @@ object GeniusApiService {
 
         } catch (e: Exception) {
             Log.e(TAG, "Error fetching lyrics: ${e.message}")
+            com.musicplayer.data.log.AppLogger.e("Тексты", "Ошибка загрузки текста с Genius: ${e.message}")
             null
         }
     }

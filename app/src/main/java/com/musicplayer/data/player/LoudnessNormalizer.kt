@@ -92,7 +92,10 @@ object LoudnessNormalizer {
                     if (lufs.isNaN() || gain.isNaN()) continue
                     cache[key] = Loudness(lufs, gain)
                 }
-            }.onFailure { Log.w(TAG, "Не удалось прочитать кэш нормализации", it) }
+            }.onFailure {
+                Log.w(TAG, "Не удалось прочитать кэш нормализации", it)
+                com.musicplayer.data.log.AppLogger.w("Эффекты", "Не удалось прочитать кэш нормализации", it)
+            }
         }
     }
 
@@ -147,7 +150,10 @@ object LoudnessNormalizer {
             }
             file.writeText(root.toString())
             cacheDirty = false
-        }.onFailure { Log.w(TAG, "Не удалось сохранить кэш нормализации", it) }
+        }.onFailure {
+            Log.w(TAG, "Не удалось сохранить кэш нормализации", it)
+            com.musicplayer.data.log.AppLogger.w("Эффекты", "Не удалось сохранить кэш нормализации", it)
+        }
     }
 
     // ── Анализ ───────────────────────────────────────────────────────────────
@@ -272,10 +278,12 @@ object LoudnessNormalizer {
             return Loudness(integrated, gainDb)
         } catch (e: Exception) {
             Log.w(TAG, "Анализ громкости не удался для ${song.title}", e)
+            com.musicplayer.data.log.AppLogger.w("Эффекты", "Анализ громкости не удался для ${song.title}", e)
             return null
         } catch (e: Error) {
             // NoSuchMethodError и т.п. — не Exception, но анализ не должен ронять приложение.
             Log.w(TAG, "Анализ громкости не удался (Error) для ${song.title}", e)
+            com.musicplayer.data.log.AppLogger.w("Эффекты", "Анализ громкости не удался (Error) для ${song.title}", e)
             return null
         } finally {
             runCatching { extractor.release() }

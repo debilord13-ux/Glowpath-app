@@ -3,6 +3,7 @@ package com.musicplayer.data.player
 import android.content.Context
 import android.net.Uri
 import com.musicplayer.data.Song
+import com.musicplayer.data.log.AppLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -89,11 +90,19 @@ object TrackPreloader {
         if (markerFor(file).exists() && file.length() > 0L) return
 
         inFlight[key] = scope.launch {
+            val timer = AppLogger.beginTimer("Предзагрузка трека")
             try {
                 copyChunked(context, uri, file)
                 markerFor(file).createNewFile()
                 cleanup(context, keep = setOf(file.name))
-            } catch (_: Exception) {
+                timer.finish("Кэш", "трек докопирован в файловый кэш")
+            } catch (e: Exception) {
+                timer.cancel()
+                if (e is kotlinx.coroutines.CancellationException) {
+                    AppLogger.d("Кэш", "Предзагрузка отменена")
+                } else {
+                    AppLogger.e("Кэш", "Не удалось докопировать трек в кэш", e)
+                }
                 try { file.delete() } catch (_: Exception) {}
             } finally {
                 inFlight.remove(key)
@@ -109,15 +118,18 @@ object TrackPreloader {
                 val output: OutputStream = part.outputStream()
                 output.use { sink ->
                     val buffer = ByteArray(CHUNK_BYTES)
+                    var totalBytes = 0L
                     while (true) {
                         val read = source.read(buffer)
                         if (read <= 0) break
                         sink.write(buffer, 0, read)
+                        totalBytes += read
                         sink.flush()
                         // Пауза между кусками: диск и процессор не работают рывком,
                         // а начало файла к этому моменту уже лежит в кэше.
                         delay(CHUNK_PAUSE_MS)
                     }
+                    AppLogger.d("Кэш", "Скопировано ${totalBytes / 1024} КБ кусками по ${CHUNK_BYTES / 1024} КБ")
                 }
             }
             if (!part.renameTo(file)) {

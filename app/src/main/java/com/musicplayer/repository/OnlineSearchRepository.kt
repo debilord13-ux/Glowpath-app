@@ -65,17 +65,26 @@ object OnlineSearchRepository {
         coroutineScope {
             val deezerJob = async {
                 runCatching { DeezerApi.search(cleanQuery) }
-                    .onFailure { Log.w(TAG, "Deezer search failed", it) }
+                    .onFailure {
+                        Log.w(TAG, "Deezer search failed", it)
+                        com.musicplayer.data.log.AppLogger.w("Онлайн-поиск", "Поиск в Deezer не удался", it)
+                    }
                     .getOrDefault(emptyList())
             }
             val itunesJob = async {
                 runCatching { ITunesApi.search(cleanQuery) }
-                    .onFailure { Log.w(TAG, "iTunes search failed", it) }
+                    .onFailure {
+                        Log.w(TAG, "iTunes search failed", it)
+                        com.musicplayer.data.log.AppLogger.w("Онлайн-поиск", "Поиск в iTunes не удался", it)
+                    }
                     .getOrDefault(emptyList())
             }
             val hitmosJob = async {
                 runCatching { HitmosRepository.search(cleanQuery).songs }
-                    .onFailure { Log.w(TAG, "Hitmos search failed", it) }
+                    .onFailure {
+                        Log.w(TAG, "Hitmos search failed", it)
+                        com.musicplayer.data.log.AppLogger.w("Онлайн-поиск", "Поиск в Hitmos не удался", it)
+                    }
                     .getOrDefault(emptyList())
             }
 

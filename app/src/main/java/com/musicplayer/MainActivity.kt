@@ -78,6 +78,7 @@ import com.musicplayer.ui.components.AutoScrollingText
 import com.musicplayer.ui.components.LocalBottomChromeHeight
 import com.musicplayer.ui.components.OptimizedAlbumArt
 import com.musicplayer.ui.components.boomingDeleteItemModifier
+import com.musicplayer.ui.debug.DebugLogOverlayHost
 import com.musicplayer.ui.navigation.enterTransition
 import com.musicplayer.ui.navigation.exitTransition
 import com.musicplayer.ui.navigation.popEnterTransition
@@ -181,6 +182,11 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+
+                // Панель логов (отладка): живёт поверх всего UI приложения,
+                // но не поверх системы. Открывается 5 тапами по логотипу
+                // на экране «О приложении».
+                DebugLogOverlayHost()
             }
         }
     }

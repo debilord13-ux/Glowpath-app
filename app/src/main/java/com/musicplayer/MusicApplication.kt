@@ -22,11 +22,21 @@ class MusicApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        // Журнал приложения: перехват сбоев + восстановление записи о краше
+        // прошлого запуска. Панель логов открывается 5 тапами по логотипу
+        // в «О приложении».
+        com.musicplayer.data.log.AppLogger.installCrashHandler(this)
+        com.musicplayer.data.log.AppLogger.restoreLastCrash(this)
+        com.musicplayer.data.log.AppLogger.event(
+            "Приложение",
+            "Запуск Glowpath ${com.musicplayer.BuildConfig.VERSION_NAME} (код ${com.musicplayer.BuildConfig.VERSION_CODE})"
+        )
         DynamicColors.applyToActivitiesIfAvailable(this)
         try {
             com.musicplayer.server.NowPlayingHttpServer.start(this)
         } catch (e: Exception) {
             android.util.Log.e("MusicApplication", "Failed to start NowPlaying HTTP server", e)
+            com.musicplayer.data.log.AppLogger.e("Сервер", "Не удалось запустить NowPlaying HTTP сервер", e)
         }
     }
 

@@ -1,0 +1,313 @@
+package com.musicplayer.data.log
+
+import android.content.ContentValues
+import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Log
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Центральный журнал приложения — «чёрный ящик» Glowpath.
+ *
+ * Зачем: на устройстве пользователя нет ADB, поэтому обычный Logcat недоступен.
+ * Всё, что происходит в приложении (определение музыки, переходы, предзагрузка
+ * кэша, плейлисты, ошибки плеера, сбои), пишется сюда в кольцевой буфер и может
+ * быть скопировано или выгружено в TXT из панели логов (5 тапов по логотипу
+ * на экране «О приложении»).
+ *
+ * Каждая запись:
+ *  • время + уровень (DEBUG / INFO / TIME / WARN / ERROR / CRASH);
+ *  • тег — короткая категория («Переход», «Кэш», «Медиатека», «Плейлисты», …);
+ *  • сообщение; для замеров — длительность в мс; для ошибок — трассировка.
+ *
+ * Потокобезопасность: буфер под synchronized, подписка UI — через StateFlow.
+ */
+object AppLogger {
+
+    /** Тег самого журнала (в Logcat и в собственных служебных записях). */
+    private const val SELF_TAG = "Журнал"
+
+    /** Ёмкость кольцевого буфера. */
+    private const val MAX_ENTRIES = 3000
+
+    /** Ключи SharedPreferences для сохранения текста последнего сбоя. */
+    private const val CRASH_PREFS = "glowpath_crash_log"
+    private const val CRASH_KEY_TEXT = "last_crash_text"
+    private const val CRASH_KEY_TIME = "last_crash_time"
+
+    enum class Level(val priority: Int, val label: String) {
+        DEBUG(Log.DEBUG, "DEBUG"),
+        INFO(Log.INFO, "INFO"),
+        TIMING(Log.INFO, "TIME"),
+        WARN(Log.WARN, "WARN"),
+        ERROR(Log.ERROR, "ERROR"),
+        CRASH(Log.ASSERT, "CRASH"),
+    }
+
+    data class LogEntry(
+        val id: Long,
+        val time: Long,
+        val level: Level,
+        val tag: String,
+        val message: String,
+        val durationMs: Long? = null,
+        val throwable: Throwable? = null,
+    ) {
+        /** «23:11:04.512» — для строк в панели логов. */
+        fun formattedTime(): String =
+            SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date(time))
+    }
+
+    private val buffer = ArrayDeque<LogEntry>()
+    private val idGen = AtomicLong(0L)
+
+    private val _entries = MutableStateFlow<List<LogEntry>>(emptyList())
+
+    /** Снимок журнала для UI (хронологический, новые записи в конце). */
+    val entries: StateFlow<List<LogEntry>> = _entries
+
+    // ── Основные методы ───────────────────────────────────────────────────────
+
+    /** Универсальная запись в журнал (и в Logcat — для adb bugreport). */
+    fun log(
+        level: Level,
+        tag: String,
+        message: String,
+        throwable: Throwable? = null,
+        durationMs: Long? = null,
+    ) {
+        val entry = LogEntry(
+            id = idGen.incrementAndGet(),
+            time = System.currentTimeMillis(),
+            level = level,
+            tag = tag,
+            message = message,
+            durationMs = durationMs,
+            throwable = throwable,
+        )
+        append(entry)
+        try {
+            val full = if (throwable != null) "$message\n${throwableText(throwable)}" else message
+            Log.println(level.priority, tag.ifBlank { SELF_TAG }.take(24), full)
+        } catch (_: Exception) {
+            // Logcat недоступен (юнит-тесты) — журнал всё равно ведётся.
+        }
+    }
+
+    fun d(tag: String, message: String) = log(Level.DEBUG, tag, message)
+    fun i(tag: String, message: String) = log(Level.INFO, tag, message)
+
+    /** Событие пользователя/приложения («создан плейлист», «запущен кроссфейд»). */
+    fun event(tag: String, message: String) = log(Level.INFO, tag, message)
+    fun w(tag: String, message: String, throwable: Throwable? = null) = log(Level.WARN, tag, message, throwable)
+    fun e(tag: String, message: String, throwable: Throwable? = null) = log(Level.ERROR, tag, message, throwable)
+
+    /** Запись-замер: сколько длилась операция (мс показывается в панели). */
+    fun timing(tag: String, message: String, durationMs: Long) =
+        log(Level.TIMING, tag, message, durationMs = durationMs)
+
+    /** Текст трассировки (обрезается до 40 строк — стеки бывают гигантские). */
+    fun throwableText(t: Throwable): String {
+        val sw = StringWriter()
+        val pw = PrintWriter(sw)
+        t.printStackTrace(pw)
+        val lines = sw.toString().split('\n')
+        return if (lines.size <= 40) {
+            sw.toString()
+        } else {
+            lines.take(40).joinToString("\n") + "\n… (трассировка обрезана)"
+        }
+    }
+
+    private fun append(entry: LogEntry) {
+        val snapshot: List<LogEntry>
+        synchronized(buffer) {
+            buffer.addLast(entry)
+            while (buffer.size > MAX_ENTRIES) buffer.removeFirst()
+            snapshot = buffer.toList()
+        }
+        _entries.value = snapshot
+    }
+
+    // ── Замеры длительности ───────────────────────────────────────────────────
+
+    /**
+     * Таймер операции. Создание начинает отсчёт, [Timer.finish] пишет в журнал
+     * уровень TIME с длительностью. Незавершённые таймеры безвредны.
+     */
+    class Timer internal constructor(private val name: String) {
+        internal val startedAt = android.os.SystemClock.elapsedRealtime()
+        internal var finished = false
+
+        fun finish(tag: String, detail: String? = null) {
+            if (finished) return
+            finished = true
+            val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
+            val message = if (detail.isNullOrBlank()) name else "$name — $detail"
+            log(Level.TIMING, tag, message, durationMs = elapsed)
+        }
+
+        fun cancel() {
+            finished = true
+        }
+    }
+
+    fun beginTimer(name: String): Timer = Timer(name)
+
+    /** Замер синхронного блока: measure("Тег", "Название операции") { ... }. */
+    inline fun <T> measure(tag: String, name: String, block: () -> T): T {
+        val timer = beginTimer(name)
+        try {
+            return block()
+        } finally {
+            timer.finish(tag)
+        }
+    }
+
+    // ── Сбои (краши) ──────────────────────────────────────────────────────────
+
+    /**
+     * Хук необработанных исключений: сбой попадает в журнал, его текст
+     * сохраняется в prefs и показывается при следующем запуске — пользователь
+     * видит, ПОЧЕМУ приложение умерло в прошлый раз, даже без ADB.
+     */
+    fun installCrashHandler(context: Context) {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                log(Level.CRASH, "Сбой", "Необработанное исключение в потоке «${thread.name}»", throwable)
+                context.getSharedPreferences(CRASH_PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(CRASH_KEY_TEXT, throwableText(throwable))
+                    .putLong(CRASH_KEY_TIME, System.currentTimeMillis())
+                    .apply()
+            }
+            previous?.uncaughtException(thread, throwable)
+        }
+    }
+
+    /** Возвращает запись о сбое прошлого запуска в текущий журнал. */
+    fun restoreLastCrash(context: Context) {
+        try {
+            val prefs = context.getSharedPreferences(CRASH_PREFS, Context.MODE_PRIVATE)
+            val text = prefs.getString(CRASH_KEY_TEXT, null) ?: return
+            val at = prefs.getLong(CRASH_KEY_TIME, 0L)
+            val whenText = if (at > 0L) {
+                SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.US).format(Date(at))
+            } else {
+                "время неизвестно"
+            }
+            log(Level.CRASH, "Сбой", "Прошлый запуск завершился ошибкой ($whenText):\n$text")
+            prefs.edit().remove(CRASH_KEY_TEXT).remove(CRASH_KEY_TIME).apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    // ── Экспорт ───────────────────────────────────────────────────────────────
+
+    /** Полный текст журнала (для копирования и сохранения в файл). */
+    fun buildExportText(context: Context): String {
+        val snapshot = synchronized(buffer) { buffer.toList() }
+        var versionName = "?"
+        var versionCode: Long = -1L
+        try {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            versionName = info.versionName ?: "?"
+            versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                info.versionCode.toLong()
+            }
+        } catch (_: Exception) {
+        }
+
+        val sb = StringBuilder()
+        sb.appendLine("Glowpath — журнал приложения")
+        sb.appendLine("Версия: $versionName (код $versionCode)")
+        sb.appendLine("Устройство: ${Build.MANUFACTURER} ${Build.MODEL}")
+        sb.appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+        sb.appendLine("Выгружено: ${SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.US).format(Date())}")
+        sb.appendLine("Записей: ${snapshot.size}")
+        sb.appendLine("────────────────────────────")
+        for (entry in snapshot) {
+            sb.appendLine(formatEntry(entry))
+        }
+        return sb.toString()
+    }
+
+    private fun formatEntry(entry: LogEntry): String = buildString {
+        append('[')
+        append(SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(Date(entry.time)))
+        append("] ")
+        append(entry.level.label)
+        append('/')
+        append(entry.tag)
+        append(": ")
+        append(entry.message)
+        if (entry.durationMs != null) {
+            append(" (").append(entry.durationMs).append(" мс)")
+        }
+        if (entry.throwable != null) {
+            append('\n')
+            append(throwableText(entry.throwable))
+        }
+    }
+
+    /**
+     * Сохраняет журнал в TXT и возвращает человекочитаемый путь (null при неудаче).
+     * API 29+ — через MediaStore в «Загрузки/Glowpath» (без разрешений),
+     * ниже — во внешний каталог приложения.
+     */
+    fun saveLogsToFile(context: Context): String? {
+        return try {
+            val text = buildExportText(context)
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            val fileName = "Glowpath-logs-$stamp.txt"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Glowpath")
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: return null
+                val output = resolver.openOutputStream(uri) ?: return null
+                output.use { stream ->
+                    stream.write(text.toByteArray(Charsets.UTF_8))
+                    stream.flush()
+                }
+                "Загрузки/Glowpath/$fileName"
+            } else {
+                val dir = File(context.getExternalFilesDir(null), "logs")
+                if (!dir.isDirectory) dir.mkdirs()
+                val file = File(dir, fileName)
+                file.writeText(text, Charsets.UTF_8)
+                file.absolutePath
+            }
+        } catch (t: Throwable) {
+            Log.e(SELF_TAG, "Не удалось сохранить журнал", t)
+            e(SELF_TAG, "Не удалось сохранить файл логов", t)
+            null
+        }
+    }
+
+    // ── Управление буфером ────────────────────────────────────────────────────
+
+    /** Полная очистка журнала (кнопка в панели логов). */
+    fun clear() {
+        synchronized(buffer) { buffer.clear() }
+        _entries.value = emptyList()
+        i(SELF_TAG, "Журнал очищен пользователем")
+    }
+}

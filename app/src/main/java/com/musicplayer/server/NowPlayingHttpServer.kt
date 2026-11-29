@@ -53,6 +53,7 @@ class NowPlayingHttpServer(
                     Log.i(TAG, "NowPlaying HTTP server started on port $port")
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to start HTTP server on port $port", e)
+                    com.musicplayer.data.log.AppLogger.e("Сервер", "Не удалось запустить HTTP сервер на порту $port", e)
                 }
                 instance = server
                 return server
@@ -479,6 +480,7 @@ class NowPlayingHttpServer(
             jsonResponse(json)
         } catch (e: Exception) {
             Log.e(TAG, "handleControl error ($type)", e)
+            com.musicplayer.data.log.AppLogger.e("Сервер", "Ошибка команды управления ($type)", e)
             errorResponse("Failed to dispatch command: ${e.message}")
         }
     }

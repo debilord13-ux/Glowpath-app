@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import com.musicplayer.data.TransitionSettings
+import com.musicplayer.data.log.AppLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -148,6 +149,8 @@ class DualPlayerEngine(private val context: Context) {
         try {
             releaseQuiet(playerB)
             nextPrepared = false
+            val prepareStartedAt = android.os.SystemClock.elapsedRealtime()
+            AppLogger.d("Переход", "Готовлю плеер следующего трека (источник: ${uri.scheme ?: "?"})")
             val player = MediaPlayer()
             configurePlayer(player)
             player.setVolume(0f, 0f)
@@ -159,6 +162,7 @@ class DualPlayerEngine(private val context: Context) {
                     it.setVolume(0f, 0f)
                     nextPrepared = playerB === it
                     if (nextPrepared) {
+                        AppLogger.timing("Переход", "Плеер следующего трека подготовлен", android.os.SystemClock.elapsedRealtime() - prepareStartedAt)
                         // Эффекты под новую сессию готовятся заранее — вне критического
                         // пути кроссфейда (см. onNextPrepared).
                         val sessionId = try { it.audioSessionId } catch (_: Exception) { 0 }
@@ -169,6 +173,7 @@ class DualPlayerEngine(private val context: Context) {
                 }
             }
             player.setOnErrorListener { mp, _, _ ->
+                AppLogger.e("Переход", "Ошибка MediaPlayer при подготовке следующего трека")
                 if (playerB === mp) {
                     nextPrepared = false
                     playerB = null
@@ -184,6 +189,7 @@ class DualPlayerEngine(private val context: Context) {
             playerB = player
             player.prepareAsync()
         } catch (e: Exception) {
+            AppLogger.e("Переход", "Не удалось запустить подготовку следующего трека", e)
             e.printStackTrace()
             nextPrepared = false
             playerB = null
@@ -235,6 +241,7 @@ class DualPlayerEngine(private val context: Context) {
     ) {
         val next = playerB
         if (next == null || !nextPrepared) {
+            AppLogger.w("Переход", "Кроссфейд не запущен: следующий плеер не готов")
             return
         }
 
@@ -247,6 +254,7 @@ class DualPlayerEngine(private val context: Context) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                AppLogger.e("Переход", "Ошибка во время кроссфейда", e)
                 e.printStackTrace()
                 playerA?.let { applyVolume(it, 1f) }
             } finally {
@@ -262,6 +270,8 @@ class DualPlayerEngine(private val context: Context) {
         onSwapReady: (() -> Unit)?
     ) {
         val outgoing = playerA ?: return
+        val transitionTimer = AppLogger.beginTimer("Кроссфейд")
+        AppLogger.event("Переход", "Кроссфейд запущен (фейд ${settings.durationMs} мс)")
 
         // Снимаем completion у исходящего — иначе конец трека вызовет playNext()
         // и пересоздаст плеер посреди кроссфейда.
@@ -284,9 +294,11 @@ class DualPlayerEngine(private val context: Context) {
             onPlayerSwapped?.invoke(nextPlayer)
             onSwapReady?.invoke()
             delay(OUTGOING_RELEASE_GRACE_MS)
+            AppLogger.d("Переход", "Исходящий плеер освобождён (встык, пауза ${OUTGOING_RELEASE_GRACE_MS} мс)")
             releaseQuiet(outgoing)
             playerB = null
             nextPrepared = false
+            transitionTimer.finish("Переход", "смена без фейда завершена")
             onComplete()
             return
         }
@@ -316,6 +328,7 @@ class DualPlayerEngine(private val context: Context) {
                 val outgoingAlive = try { playerB?.isPlaying == true } catch (_: Exception) { false }
                 if (!outgoingAlive) {
                     effectiveFadeMs = (elapsed + EARLY_END_COMPRESS_MS).coerceAtMost(fadeMs)
+                    AppLogger.d("Переход", "Исходящий трек кончился раньше фейда — остаток сжат до $effectiveFadeMs мс")
                 }
             }
 
@@ -347,9 +360,11 @@ class DualPlayerEngine(private val context: Context) {
         // Исходящий в этот момент играет тишину (фейд дошёл до нуля), поэтому
         // полсекунды задержки на слух неощутимы.
         delay(OUTGOING_RELEASE_GRACE_MS)
+        AppLogger.d("Переход", "Исходящий плеер освобождён (пауза ${OUTGOING_RELEASE_GRACE_MS} мс после фейда)")
         releaseQuiet(outgoing)
         playerB = null
         nextPrepared = false
+        transitionTimer.finish("Переход", "кроссфейд завершён")
         onComplete()
     }
 

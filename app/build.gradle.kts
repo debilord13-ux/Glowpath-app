@@ -12,8 +12,8 @@ android {
         applicationId = "com.musicplayer"
         minSdk = 26 // Как ты просил изначально
         targetSdk = 36
-        versionCode = 15
-        versionName = "1.4.3"
+        versionCode = 16
+        versionName = "1.4.4"
 
         // Embed the identity of this APK, not the latest build available online.
         val revision = providers.environmentVariable("GITHUB_SHA").orNull.orEmpty()
@@ -117,17 +117,15 @@ android {
 // PREINSTRUMENTED_VERSION = 7):
 //   API 26 -> android-all-instrumented-8.0.0_r4-robolectric-r1-i7.jar
 //   API 34 -> android-all-instrumented-14-robolectric-10818077-i7.jar
-//   API 35 -> android-all-instrumented-15-robolectric-12650502-i7.jar
 val robolectricSdkJarNames = listOf(
     "android-all-instrumented-8.0.0_r4-robolectric-r1-i7.jar",
     "android-all-instrumented-14-robolectric-10818077-i7.jar",
-    "android-all-instrumented-15-robolectric-12650502-i7.jar",
 )
 
 val robolectricSdkDir: java.io.File = layout.projectDirectory.dir("robolectric-sdk-jars").asFile
 
 fun robolectricSdkJarValid(name: String): Boolean {
-    val f = File(robolectricSdkDir, name)
+    val f = java.io.File(robolectricSdkDir, name)
     return f.isFile && f.length() > 50_000_000L
 }
 

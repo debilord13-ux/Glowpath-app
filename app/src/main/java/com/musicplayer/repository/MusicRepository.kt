@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
 import com.musicplayer.data.Song
+import com.musicplayer.data.log.AppLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.musicplayer.utils.SongCoverUri
@@ -12,6 +13,7 @@ import com.musicplayer.utils.SongCoverUri
 class MusicRepository(private val context: Context) {
 
     suspend fun scanAllMusic(minDurationMs: Long = 30_000L): List<Song> = withContext(Dispatchers.IO) {
+        val scanTimer = AppLogger.beginTimer("Определение музыки")
         val songs = mutableListOf<Song>()
 
         val projection = arrayOf(
@@ -80,6 +82,7 @@ class MusicRepository(private val context: Context) {
             }
         }
 
+        scanTimer.finish("Медиатека", "Сканирование MediaStore — найдено треков: ${songs.size}")
         return@withContext songs
     }
 
@@ -119,6 +122,7 @@ class MusicRepository(private val context: Context) {
         // Fallback for picked file
         val fileName = uri.lastPathSegment?.substringAfterLast("/") ?: "Песня"
         val title = fileName.substringBeforeLast(".")
+        AppLogger.d("Определение музыки", "MediaStore не знает трек — распознал по имени файла: $title")
         return Song(0L, title, "Неизвестный", "", 0L, uri, null)
     }
 }

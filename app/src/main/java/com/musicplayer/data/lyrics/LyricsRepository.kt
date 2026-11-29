@@ -146,6 +146,7 @@ class LyricsRepository(private val context: Context) {
                 parsed
             } catch (e: Exception) {
                 Log.w(TAG, "Error saving custom lyrics: ${e.message}")
+                com.musicplayer.data.log.AppLogger.w("Тексты", "Не удалось сохранить свой текст: ${e.message}")
                 null
             }
         }
@@ -342,6 +343,7 @@ class LyricsRepository(private val context: Context) {
             }
         } catch (e: Exception) {
             Log.w(TAG, "Error scanning local LRC: ${e.message}")
+            com.musicplayer.data.log.AppLogger.w("Тексты", "Ошибка чтения локальных .lrc: ${e.message}")
         }
         null
     }
@@ -361,6 +363,7 @@ class LyricsRepository(private val context: Context) {
             File(dir, "$songId.json").writeText(json.toString())
         } catch (e: Exception) {
             Log.w(TAG, "Error saving disk cache: ${e.message}")
+            com.musicplayer.data.log.AppLogger.w("Тексты", "Ошибка записи кэша текстов на диск: ${e.message}")
         }
     }
 
@@ -428,6 +431,7 @@ class LyricsRepository(private val context: Context) {
 
         } catch (e: Exception) {
             Log.e(TAG, "Genius API error: ${e.message}")
+            com.musicplayer.data.log.AppLogger.e("Тексты", "Ошибка Genius API: ${e.message}")
             null
         }
     }

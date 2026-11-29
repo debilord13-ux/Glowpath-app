@@ -3,6 +3,7 @@ package com.musicplayer.data.player
 import com.musicplayer.data.Song
 import com.musicplayer.data.TransitionMode
 import com.musicplayer.data.TransitionSettings
+import com.musicplayer.data.log.AppLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -49,6 +50,11 @@ class TransitionController(private val engine: DualPlayerEngine) {
             engine.cancelNext()
         }
 
+        AppLogger.event(
+            "Переход",
+            "Запланирован автопереход: ${currentSong.displayTitle()} → ${nextSong.displayTitle()} (фейд ${settings.durationMs} мс)"
+        )
+
         schedulerJob = scope.launch {
             var duration = getDurationMs()
             var waitCycles = 0
@@ -81,6 +87,7 @@ class TransitionController(private val engine: DualPlayerEngine) {
                 val pos = getPositionMs().coerceAtLeast(0L)
 
                 if (!prebuffered && pos >= prebufferPoint) {
+                    AppLogger.d("Переход", "Предбуферизация следующего трека запущена")
                     engine.prepareNextAwaitCache(nextSong.uri)
                     prebuffered = true
                 }
@@ -90,6 +97,7 @@ class TransitionController(private val engine: DualPlayerEngine) {
                         if (prebuffered) {
                             val ready = engine.waitUntilNextPrepared(4_000L)
                             if (!ready) {
+                                AppLogger.w("Переход", "Следующий трек не подготовился вовремя — переход отменён")
                                 engine.cancelNext()
                                 return@launch
                             }
@@ -97,6 +105,7 @@ class TransitionController(private val engine: DualPlayerEngine) {
                             engine.prepareNextAwaitCache(nextSong.uri)
                             val ready = engine.waitUntilNextPrepared(4_000L)
                             if (!ready) {
+                                AppLogger.w("Переход", "Следующий трек не подготовился вовремя — переход отменён")
                                 engine.cancelNext()
                                 return@launch
                             }
@@ -112,6 +121,7 @@ class TransitionController(private val engine: DualPlayerEngine) {
                             // До конца трека нет времени даже на укороченный фейд —
                             // отдаём смену onCompletion: кэш следующего трека прогрет,
                             // там разрыв минимальный.
+                            AppLogger.d("Переход", "На фейд не осталось времени — смена через onCompletion")
                             engine.cancelNext()
                             return@launch
                         }
@@ -120,6 +130,7 @@ class TransitionController(private val engine: DualPlayerEngine) {
                         } else {
                             appliedSettings
                         }
+                        AppLogger.d("Переход", "Точка перехода достигнута (остаток трека ${remainingMs} мс)")
                         engine.performTransition(transitionSettings, onTransitionComplete) {
                             onSwapReady?.invoke(nextSong)
                         }

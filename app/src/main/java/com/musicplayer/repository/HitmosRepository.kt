@@ -90,6 +90,7 @@ object HitmosRepository {
             } catch (e: Exception) {
                 lastError = e
                 Log.w(TAG, "Failed to load ${candidate.url}", e)
+                com.musicplayer.data.log.AppLogger.w("Онлайн-поиск", "Не удалось загрузить ${candidate.url}", e)
             }
         }
         throw lastError ?: IllegalStateException("Не удалось загрузить страницу")

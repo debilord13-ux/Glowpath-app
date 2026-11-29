@@ -1,6 +1,8 @@
 package com.musicplayer.ui.screens
 
+import android.widget.Toast
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -13,6 +15,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -22,6 +26,8 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.musicplayer.R
+import com.musicplayer.data.log.AppLogger
+import com.musicplayer.ui.debug.DebugOverlayController
 
 internal object AboutLayout {
     val ExpandedWidth = 840.dp
@@ -33,6 +39,28 @@ internal object AboutLayout {
 
 @Composable
 internal fun AboutIdentity(horizontal: Boolean = false) {
+    val context = LocalContext.current
+    var debugTaps by remember { mutableStateOf(0) }
+    var lastDebugTapAt by remember { mutableStateOf(0L) }
+    // Секретный вход в панель логов: 5 тапов подряд (серия живёт 3 секунды).
+    val onDebugTap: () -> Unit = {
+        val now = System.currentTimeMillis()
+        if (now - lastDebugTapAt > 3_000L) debugTaps = 0
+        lastDebugTapAt = now
+        debugTaps += 1
+        when {
+            debugTaps >= 5 -> {
+                debugTaps = 0
+                AppLogger.event("Журнал", "Панель логов открыта (5 тапов по логотипу)")
+                DebugOverlayController.show()
+            }
+            debugTaps >= 3 -> Toast.makeText(
+                context,
+                "Панель логов: ещё ${5 - debugTaps} " + if (5 - debugTaps == 1) "тап" else "тапа",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
     val icon: @Composable () -> Unit = {
         Image(
             painterResource(R.mipmap.welcome_app_icon),
@@ -46,7 +74,8 @@ internal fun AboutIdentity(horizontal: Boolean = false) {
     }
     if (horizontal) {
         Row(
-            Modifier.fillMaxWidth().padding(vertical = 24.dp, horizontal = 16.dp),
+            Modifier.fillMaxWidth().padding(vertical = 24.dp, horizontal = 16.dp)
+                .pointerInput(Unit) { detectTapGestures(onTap = { onDebugTap() }) },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(24.dp),
         ) {
@@ -55,7 +84,8 @@ internal fun AboutIdentity(horizontal: Boolean = false) {
         }
     } else {
         Column(
-            Modifier.fillMaxWidth().padding(vertical = 24.dp),
+            Modifier.fillMaxWidth().padding(vertical = 24.dp)
+                .pointerInput(Unit) { detectTapGestures(onTap = { onDebugTap() }) },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
