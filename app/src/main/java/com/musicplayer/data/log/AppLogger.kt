@@ -174,6 +174,44 @@ object AppLogger {
         }
     }
 
+    /**
+     * Действие приложения/пользователя с замером: пишет уровень INFO и всегда
+     * прикладывает длительность в мс — «сколько приложение делало то, что делало».
+     * В отличие от [measure] не раскладывает запись в отдельный уровень TIME, а
+     * остаётся в общем потоке событий.
+     */
+    inline fun <T> action(tag: String, name: String, block: () -> T): T {
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        try {
+            return block()
+        } finally {
+            log(Level.INFO, tag, name, durationMs = android.os.SystemClock.elapsedRealtime() - startedAt)
+        }
+    }
+
+    private val throttleLast = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /**
+     * Как [event], но не чаще одного раза в [intervalMs] на ключ — для непрерывных
+     * ползунков (громкость, эквалайзер), которые иначе заваливают журнал.
+     */
+    fun eventThrottled(key: String, intervalMs: Long = 250L, tag: String, message: () -> String) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val last = throttleLast.get(key) ?: 0L
+        if (now - last < intervalMs) return
+        throttleLast.put(key, now)
+        log(Level.INFO, tag, message())
+    }
+
+    /** Событие с уровнем DEBUG, throttled — для очень частых технических сообщений. */
+    fun debugThrottled(key: String, intervalMs: Long = 1000L, tag: String, message: () -> String) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val last = throttleLast.get("debug:$key") ?: 0L
+        if (now - last < intervalMs) return
+        throttleLast.put("debug:$key", now)
+        log(Level.DEBUG, tag, message())
+    }
+
     // ── Сбои (краши) ──────────────────────────────────────────────────────────
 
     /**

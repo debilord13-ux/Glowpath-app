@@ -72,6 +72,7 @@ import com.musicplayer.data.AppTheme
 import com.musicplayer.data.PreferencesManager
 import com.musicplayer.data.RepeatMode
 import com.musicplayer.data.Song
+import com.musicplayer.data.log.AppLogger
 import com.musicplayer.ui.components.AnimatedPlaybackControls
 import com.musicplayer.ui.components.AppBottomNavBar
 import com.musicplayer.ui.components.AutoScrollingText
@@ -255,6 +256,8 @@ fun MusicPlayerApp(
             focusManager.clearFocus()
             keyboard?.hide()
         }
+        // Журнал: каждое перемещение между экранами попадает в панель логов
+        AppLogger.d("Навигация", "Экран: ${route ?: "root_tabs"}")
     }
     var requestedRootRoute by rememberSaveable { mutableStateOf(rootRouteOrder.first()) }
     var animateRootTabRequest by rememberSaveable { mutableStateOf(false) }
@@ -551,7 +554,6 @@ fun MusicPlayerApp(
                     onBack             = { navController.popBackStack() },
                     onTransitionsClick = { navController.navigate("transitions") },
                     onAnimationsClick  = { navController.navigate("animations") },
-                    onSleepTimerClick  = { navController.navigate("sleep_timer") },
                     onStatsClick       = { navController.navigate("stats") },
                     onEqualizerClick   = { navController.navigate("equalizer") },
                     onTopBarClick      = { navController.navigate("topbar_settings") },
@@ -595,7 +597,7 @@ fun MusicPlayerApp(
             }
 
             composable("equalizer", enterTransition = { AnimationsApplier.screenEnter(settings.screenTransitionAnim, settings.animParams) }, exitTransition = { AnimationsApplier.screenExit(settings.screenTransitionAnim, settings.animParams) }, popEnterTransition = { AnimationsApplier.screenPopEnter(settings.screenTransitionAnim, settings.animParams) }, popExitTransition = { AnimationsApplier.screenPopExit(settings.screenTransitionAnim, settings.animParams) }) {
-                EqualizerScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                EqualizerScreen(viewModel = viewModel, compact = settings.compactEqualizer, onBack = { navController.popBackStack() })
             }
 
             composable("stats", enterTransition = { AnimationsApplier.screenEnter(settings.screenTransitionAnim, settings.animParams) }, exitTransition = { AnimationsApplier.screenExit(settings.screenTransitionAnim, settings.animParams) }, popEnterTransition = { AnimationsApplier.screenPopEnter(settings.screenTransitionAnim, settings.animParams) }, popExitTransition = { AnimationsApplier.screenPopExit(settings.screenTransitionAnim, settings.animParams) }) {
@@ -615,9 +617,6 @@ fun MusicPlayerApp(
                 AnimationSettingsScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
             }
 
-            composable("sleep_timer", enterTransition = { AnimationsApplier.screenEnter(settings.screenTransitionAnim, settings.animParams) }, exitTransition = { AnimationsApplier.screenExit(settings.screenTransitionAnim, settings.animParams) }, popEnterTransition = { AnimationsApplier.screenPopEnter(settings.screenTransitionAnim, settings.animParams) }, popExitTransition = { AnimationsApplier.screenPopExit(settings.screenTransitionAnim, settings.animParams) }) {
-                SleepTimerScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
-            }
         }
 
         val bottomChromeRoute = currentRootRoute

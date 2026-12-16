@@ -52,7 +52,6 @@ import kotlin.math.roundToInt
 import com.musicplayer.ui.theme.*
 import com.musicplayer.ui.theme.LocalAppFontFamily
 import com.musicplayer.viewmodel.MusicViewModel
-import com.musicplayer.viewmodel.SleepTimerState
 import androidx.compose.ui.platform.LocalContext
 import java.io.File
 import java.io.FileOutputStream
@@ -127,7 +126,6 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onTransitionsClick: () -> Unit = {},
     onAnimationsClick: () -> Unit = {},
-    onSleepTimerClick: () -> Unit = {},
     onStatsClick: () -> Unit = {},
     onEqualizerClick: () -> Unit = {},
     onTopBarClick: () -> Unit = {},
@@ -136,7 +134,6 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val settings by viewModel.settings.collectAsState()
-    val sleepTimerState by viewModel.sleepTimerState.collectAsState()
     var showThemeDialog by remember { mutableStateOf(false) }
     var showTypographyStudio by remember { mutableStateOf(false) }
     var showSortSheet by rememberSaveable { mutableStateOf(false) }
@@ -151,13 +148,6 @@ fun SettingsScreen(
             File(settings.customFontUri).name.substringBeforeLast('.')
         settings.selectedFontId == DefaultAppFontId -> "По умолчанию (${DefaultAppFont.displayName})"
         else -> selectedBuiltInFont.displayName
-    }
-    val sleepTimerLabel = when {
-        sleepTimerState.isRunning && sleepTimerState.stopAfterTrack && sleepTimerState.remainingSeconds <= 0 ->
-            "После текущего трека"
-        sleepTimerState.isRunning ->
-            "Осталось ${formatSleepTimerDuration(sleepTimerState.remainingSeconds)}"
-        else -> "Таймер сна, затухание и действие по завершении"
     }
     val appVersion = remember(context) { readAppBuildInfo(context).versionName }
     // Состояние оптимизации батареи — для пункта «Разрешить работу в фоне».
@@ -239,13 +229,13 @@ fun SettingsScreen(
                     onTopBar = onTopBarClick,
                     onAnimations = onAnimationsClick,
                     onTransitions = onTransitionsClick,
-                    onSleepTimer = onSleepTimerClick,
                     onEqualizer = onEqualizerClick,
                     onStats = onStatsClick,
                     onAbout = openAbout,
                     onSort = { showSortSheet = true },
                     onWavySeekBar = { viewModel.updateSettings(settings.copy(useWavySeekBar = !settings.useWavySeekBar)) },
-                    onColoredButtons = { viewModel.updateSettings(settings.copy(coloredPlayerButtons = !settings.coloredPlayerButtons)) }
+                    onColoredButtons = { viewModel.updateSettings(settings.copy(coloredPlayerButtons = !settings.coloredPlayerButtons)) },
+                    onCompactEqualizer = { viewModel.updateSettings(settings.copy(compactEqualizer = !settings.compactEqualizer)) }
                 )
             }
 
@@ -336,12 +326,19 @@ fun SettingsScreen(
                     }
                 )
                 SettingsGroupDivider()
-                SettingsNavigationItem(
-                    icon = Icons.Rounded.Bedtime,
-                    iconBg = MaterialTheme.colorScheme.primary,
-                    title = "Таймер сна",
-                    subtitle = sleepTimerLabel,
-                    onClick = onSleepTimerClick
+                SettingsSwitchItem(
+                    icon = Icons.Rounded.UnfoldLess,
+                    iconBg = MaterialTheme.colorScheme.secondary,
+                    title = "Компактный эквалайзер",
+                    subtitle = if (settings.compactEqualizer) {
+                        "Экспериментально: интерфейс подстраивается под экран и не скроллится"
+                    } else {
+                        "Экспериментально: обычный прокручиваемый интерфейс эквалайзера"
+                    },
+                    checked = settings.compactEqualizer,
+                    onCheckedChange = {
+                        viewModel.updateSettings(settings.copy(compactEqualizer = it))
+                    }
                 )
                 SettingsGroupDivider()
                 SettingsSortItem(
@@ -615,13 +612,13 @@ private fun SettingsSearchResults(
     onTopBar: () -> Unit,
     onAnimations: () -> Unit,
     onTransitions: () -> Unit,
-    onSleepTimer: () -> Unit,
     onEqualizer: () -> Unit,
     onStats: () -> Unit,
     onAbout: () -> Unit,
     onSort: () -> Unit,
     onWavySeekBar: () -> Unit,
-    onColoredButtons: () -> Unit
+    onColoredButtons: () -> Unit,
+    onCompactEqualizer: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val entries = listOf(
@@ -630,8 +627,8 @@ private fun SettingsSearchResults(
         Triple("Верхняя панель", "Стиль, фон и поведение шапки", Icons.Rounded.Tune) to onTopBar,
         Triple("Анимации", "Плавность и поведение элементов", Icons.Rounded.AutoAwesome) to onAnimations,
         Triple("Переходы", "Кроссфейд и смена треков", Icons.Rounded.SwapHoriz) to onTransitions,
-        Triple("Таймер сна", "Остановка после трека и затухание", Icons.Rounded.Bedtime) to onSleepTimer,
         Triple("Эквалайзер", "Пресеты и настройка звучания", Icons.Rounded.GraphicEq) to onEqualizer,
+        Triple("Компактный эквалайзер", "Экспериментальный интерфейс без прокрутки", Icons.Rounded.UnfoldLess) to onCompactEqualizer,
         Triple("Сортировка", "Название, исполнитель, альбом, длительность и дата добавления", Icons.Rounded.Sort) to onSort,
         Triple("Волнистый ползунок", "Анимированный seek bar в плеере", Icons.Rounded.ShowChart) to onWavySeekBar,
         Triple("Кнопки в цвет трека", "Раскраска кнопок плеера под обложку", Icons.Rounded.Colorize) to onColoredButtons,

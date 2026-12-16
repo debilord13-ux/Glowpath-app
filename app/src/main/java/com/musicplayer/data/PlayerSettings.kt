@@ -83,6 +83,9 @@ data class PlayerSettings(
     val useWavySeekBar: Boolean   = true,
     val coloredPlayerButtons: Boolean = true, // красить кнопки плеера под цвета обложки
     val coloredQueuePanel: Boolean    = true, // красить панель очереди в другой оттенок обложки
+    // Экспериментально: компактный интерфейс эквалайзера — подстраивается под
+    // габариты экрана и не скроллится по вертикали. По умолчанию выключено.
+    val compactEqualizer: Boolean = false,
 
     // ── Типографика ───────────────────────────────────────────────────────────
     val playerTitleSize: Float    = 22f,     // размер заголовка трека в плеере (sp)

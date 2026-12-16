@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.musicplayer.data.log.AppLogger
 import com.musicplayer.ui.theme.*
 import com.musicplayer.viewmodel.MusicViewModel
 import kotlin.math.roundToInt
@@ -69,6 +70,7 @@ val EQ_PRESETS = listOf(
 @Composable
 fun EqualizerScreen(
     viewModel: MusicViewModel,
+    compact: Boolean,
     onBack: () -> Unit
 ) {
     val c = MaterialTheme.colorScheme
@@ -103,6 +105,49 @@ fun EqualizerScreen(
         gains = preset.gains.toMutableList()
         viewModel.updateEqGains(preset.gains)
         viewModel.setEqPresetName(preset.name)
+    }
+
+    // Общие колбэки для обычного и компактного режимов — чтобы поведение
+    // (обновление gains, пресета, журнал) было идентичным в обоих интерфейсах.
+    val onGainChange: (Int, Float) -> Unit = { idx, v ->
+        gains = gains.toMutableList().also { it[idx] = v }
+        viewModel.updateEqGains(gains)
+        if (selectedPreset != EQ_PRESETS.last()) {
+            selectedPreset = EQ_PRESETS.last()
+            viewModel.setEqPresetName(EQ_PRESETS.last().name)
+        }
+    }
+    val onPreampChange: (Float) -> Unit = { v ->
+        preampGain = v
+        viewModel.setPreAmpGain(v)
+    }
+    val onBalanceChange: (Float) -> Unit = { v ->
+        audioBalance = v
+        viewModel.setAudioBalance(v)
+    }
+    val onOutputSelect: (String) -> Unit = { key ->
+        AppLogger.event("Эквалайзер", "Вывод звука: $key")
+        viewModel.setAudioOutput(key)
+    }
+    val onSpatialToggle: (Boolean) -> Unit = { value ->
+        viewModel.setSpatialAudio(value)
+    }
+    val onReset: () -> Unit = {
+        applyPreset(EQ_PRESETS[0])
+        viewModel.setEqEnabled(true)
+        enabled = true
+        preampGain = 0f
+        viewModel.setPreAmpGain(0f)
+        audioBalance = 0f
+        viewModel.setAudioBalance(0f)
+        AppLogger.event("Эквалайзер", "Сброс к плоскому профилю (0 dB, preamp 0, баланс по центру)")
+    }
+    val onSave: () -> Unit = {
+        AppLogger.action("Эквалайзер", "Сохранение профиля эквалайзера") {
+            viewModel.updateEqGains(gains)
+            viewModel.setEqPresetName(selectedPreset.name)
+            viewModel.setEqEnabled(enabled)
+        }
     }
 
     Column(
@@ -150,37 +195,40 @@ fun EqualizerScreen(
             Spacer(Modifier.width(8.dp))
         }
 
+        if (compact) {
+            // Компактный экспериментальный режим: весь функционал, но без
+            // вертикальной прокрутки — раскладка подстраивается под экран.
+            CompactEqualizerBody(
+                gains = gains,
+                enabled = enabled,
+                onGainChange = onGainChange,
+                preampGain = preampGain,
+                audioBalance = audioBalance,
+                onPreampChange = onPreampChange,
+                onBalanceChange = onBalanceChange,
+                audioOutput = audioOutput,
+                spatialAudio = spatialAudio,
+                onOutputSelect = onOutputSelect,
+                onSpatialToggle = onSpatialToggle,
+                selectedPresetName = selectedPreset.name,
+                onApplyPreset = { preset -> applyPreset(preset) },
+                onReset = onReset,
+                onSave = onSave,
+            )
+        } else {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
         ) {
-            EqStudioOverviewCard(
-                enabled = enabled,
-                presetName = selectedPreset.name,
-                audioOutput = audioOutput,
-                spatialAudio = spatialAudio,
-                preampGain = preampGain,
-                audioBalance = audioBalance,
-                gains = gains
-            )
-            Spacer(Modifier.height(12.dp))
-
             EqSpectrumVisualizer(gains = animatedGains, enabled = enabled)
             Spacer(Modifier.height(8.dp))
 
             EqBandSliders(
                 gains   = gains,
                 enabled = enabled,
-                onGainChange = { idx, v ->
-                    gains = gains.toMutableList().also { it[idx] = v }
-                    viewModel.updateEqGains(gains)
-                    if (selectedPreset != EQ_PRESETS.last()) {
-                        selectedPreset = EQ_PRESETS.last()
-                        viewModel.setEqPresetName(EQ_PRESETS.last().name)
-                    }
-                }
+                onGainChange = onGainChange
             )
 
             Spacer(Modifier.height(16.dp))
@@ -193,18 +241,6 @@ fun EqualizerScreen(
                 EqKnobCard("Средние",  gains.subList(3,7).average().toFloat(), Modifier.weight(1f), c.accentVar, enabled)
                 EqKnobCard("Высокие",  gains.takeLast(3).average().toFloat(), Modifier.weight(1f), c.accentMuted, enabled)
             }
-
-            Spacer(Modifier.height(16.dp))
-
-            EqHeadroomAssistantCard(
-                gains = gains,
-                preampGain = preampGain,
-                enabled = enabled,
-                onApply = { suggested ->
-                    preampGain = suggested
-                    viewModel.setPreAmpGain(suggested)
-                }
-            )
 
             Spacer(Modifier.height(16.dp))
 
@@ -228,7 +264,7 @@ fun EqualizerScreen(
                             .weight(1f)
                             .clip(RoundedCornerShape(14.dp))
                             .background(if (sel) c.accent else c.bgCard)
-                            .clickable { viewModel.setAudioOutput(key) }
+                            .clickable { onOutputSelect(key) }
                             .padding(vertical = 12.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -248,7 +284,7 @@ fun EqualizerScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(c.bgCard)
-                    .clickable { viewModel.setSpatialAudio(!spatialAudio) }
+                    .clickable { onSpatialToggle(!spatialAudio) }
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -259,7 +295,7 @@ fun EqualizerScreen(
                     Text("Виртуальное объёмное звучание", color = c.textSecondary, fontFamily = font, fontSize = 12.sp)
                 }
                 Switch(
-                    spatialAudio, { viewModel.setSpatialAudio(it) },
+                    spatialAudio, onSpatialToggle,
                     colors = SwitchDefaults.colors(checkedThumbColor = c.bgDeep, checkedTrackColor = c.accentVar, uncheckedThumbColor = c.textDisabled, uncheckedTrackColor = c.bgElevated)
                 )
             }
@@ -271,14 +307,8 @@ fun EqualizerScreen(
                 preampGain = preampGain,
                 audioBalance = audioBalance,
                 enabled = enabled,
-                onPreampChange = { v ->
-                    preampGain = v
-                    viewModel.setPreAmpGain(v)
-                },
-                onBalanceChange = { v ->
-                    audioBalance = v
-                    viewModel.setAudioBalance(v)
-                }
+                onPreampChange = onPreampChange,
+                onBalanceChange = onBalanceChange
             )
 
             Spacer(Modifier.height(16.dp))
@@ -289,15 +319,7 @@ fun EqualizerScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
-                    onClick = {
-                        applyPreset(EQ_PRESETS[0])
-                        viewModel.setEqEnabled(true)
-                        enabled = true
-                        preampGain = 0f
-                        viewModel.setPreAmpGain(0f)
-                        audioBalance = 0f
-                        viewModel.setAudioBalance(0f)
-                    },
+                    onClick = onReset,
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = c.textSecondary),
                     border = BorderStroke(1.dp, c.divider),
                     modifier = Modifier.weight(1f)
@@ -307,11 +329,7 @@ fun EqualizerScreen(
                     Text("Сбросить", fontFamily = font, fontSize = 13.sp)
                 }
                 Button(
-                    onClick = {
-                        viewModel.updateEqGains(gains)
-                        viewModel.setEqPresetName(selectedPreset.name)
-                        viewModel.setEqEnabled(enabled)
-                    },
+                    onClick = onSave,
                     colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.bgDeep),
                     modifier = Modifier.weight(1f)
                 ) {
@@ -355,162 +373,192 @@ fun EqualizerScreen(
             )
             Spacer(Modifier.height(24.dp))
         }
+        } // else — обычный прокручиваемый режим
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// EQ Studio Overview
-// ─────────────────────────────────────────────────────────────────────────────
-
+/**
+ * Компактный интерфейс эквалайзера (экспериментальный режим).
+ *
+ * Подстраивается под габариты экрана и НЕ прокручивается по вертикали:
+ * полосы частот занимают всё оставшееся место, пресеты идут горизонтальной
+ * лентой, вывод звука и 3D — одной строкой чипов. Весь функционал обычного
+ * экрана сохранён: полосы, пресеты, вывод звука, 3D-звук, предусиление/баланс,
+ * сброс и сохранение профиля.
+ */
 @Composable
-private fun EqStudioOverviewCard(
+private fun CompactEqualizerBody(
+    gains: List<Float>,
     enabled: Boolean,
-    presetName: String,
-    audioOutput: String,
-    spatialAudio: Boolean,
+    onGainChange: (Int, Float) -> Unit,
     preampGain: Float,
     audioBalance: Float,
-    gains: List<Float>
+    onPreampChange: (Float) -> Unit,
+    onBalanceChange: (Float) -> Unit,
+    audioOutput: String,
+    spatialAudio: Boolean,
+    onOutputSelect: (String) -> Unit,
+    onSpatialToggle: (Boolean) -> Unit,
+    selectedPresetName: String,
+    onApplyPreset: (EqPreset) -> Unit,
+    onReset: () -> Unit,
+    onSave: () -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
     val font = LocalAppFontFamily.current
-    val peakGain = gains.maxOrNull() ?: 0f
-    val balanceLabel = when {
-        audioBalance < -0.15f -> "L ${(audioBalance * -100).roundToInt()}%"
-        audioBalance > 0.15f -> "R ${(audioBalance * 100).roundToInt()}%"
-        else -> "CENTER"
-    }
-    val riskLabel = when {
-        !enabled -> "OFF"
-        peakGain + preampGain >= 8f -> "HIGH"
-        peakGain + preampGain >= 4f -> "MED"
-        else -> "SAFE"
-    }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(c.bgCard, c.bgSurface.copy(alpha = 0.96f), c.bgDeep.copy(alpha = 0.98f))
-                )
-            )
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        // Оценка высоты фиксированных блоков (пресеты, вывод/3D, preamp, кнопки):
+        // полосы частот получают всё оставшееся место, поэтому интерфейс всегда
+        // помещается в экран без вертикальной прокрутки.
+        val fixedBlocks = 450.dp
+        val sliderHeight = ((maxHeight - fixedBlocks) * 0.5f).coerceIn(72.dp, 140.dp)
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp, vertical = 4.dp),
+        ) {
+            // ── Полосы частот — гибкий блок по центру ────────────────────────
             Box(
                 modifier = Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Brush.linearGradient(listOf(c.accent.copy(alpha = 0.92f), c.accentVar.copy(alpha = 0.82f)))),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.GraphicEq, null, tint = c.bgDeep, modifier = Modifier.size(24.dp))
-            }
-            Column(Modifier.weight(1f)) {
-                Text("Studio Rack", color = c.textPrimary, fontFamily = font, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                Text(
-                    if (enabled) "Профиль \"$presetName\" активен и готов к тонкой настройке"
-                    else "Эквалайзер выключен, но пресет и мастер-параметры сохранены",
-                    color = c.textSecondary,
-                    fontFamily = font,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp
+                EqBandSliders(
+                    gains = gains,
+                    enabled = enabled,
+                    sliderHeight = sliderHeight,
+                    onGainChange = onGainChange,
                 )
             }
-        }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            EqOverviewChip("Вывод", audioOutput, Icons.Rounded.Headphones, Modifier.weight(1f))
-            EqOverviewChip("3D", if (spatialAudio) "ON" else "OFF", Icons.Rounded.SurroundSound, Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            EqOverviewChip("Баланс", balanceLabel, Icons.Rounded.SwapHoriz, Modifier.weight(1f))
-            EqOverviewChip("Headroom", riskLabel, Icons.Rounded.Speed, Modifier.weight(1f))
-        }
-    }
-}
+            Spacer(Modifier.height(6.dp))
 
-@Composable
-private fun EqOverviewChip(
-    label: String,
-    value: String,
-    icon: ImageVector,
-    modifier: Modifier = Modifier
-) {
-    val c = MaterialTheme.colorScheme
-    val font = LocalAppFontFamily.current
+            // ── Пресеты: горизонтальная лента ────────────────────────────────
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                items(EQ_PRESETS) { preset ->
+                    val sel = preset.name == selectedPresetName
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (sel) c.accent else c.bgCard)
+                            .clickable { onApplyPreset(preset) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            preset.name,
+                            color = if (sel) c.bgDeep else c.textSecondary,
+                            fontFamily = font,
+                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                            fontSize = 12.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
 
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(c.bgDeep.copy(alpha = 0.52f))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(icon, null, tint = c.accent, modifier = Modifier.size(16.dp))
-        Column {
-            Text(label, color = c.textDisabled, fontFamily = font, fontSize = 10.sp)
-            Text(value, color = c.textPrimary, fontFamily = font, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-        }
-    }
-}
+            Spacer(Modifier.height(6.dp))
 
-@Composable
-private fun EqHeadroomAssistantCard(
-    gains: List<Float>,
-    preampGain: Float,
-    enabled: Boolean,
-    onApply: (Float) -> Unit
-) {
-    val c = MaterialTheme.colorScheme
-    val font = LocalAppFontFamily.current
-    val peak = gains.maxOrNull()?.coerceAtLeast(0f) ?: 0f
-    val suggested = (-peak).coerceIn(-12f, 0f)
-    val safe = peak + preampGain <= 0.5f
+            // ── Вывод звука + 3D: одна строка чипов ──────────────────────────
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val outputs = listOf(
+                    Triple("STEREO",   Icons.Rounded.Headphones,  "Стерео"),
+                    Triple("SPEAKER",  Icons.Rounded.VolumeUp,    "Динамик"),
+                    Triple("EARPIECE", Icons.Rounded.Hearing,     "Трубка"),
+                )
+                outputs.forEach { (key, icon, label) ->
+                    val sel = audioOutput == key
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (sel) c.accent else c.bgCard)
+                            .clickable { onOutputSelect(key) }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Icon(icon, null, tint = if (sel) c.bgDeep else c.textSecondary, modifier = Modifier.size(18.dp))
+                            Text(label, color = if (sel) c.bgDeep else c.textSecondary, fontFamily = font, fontSize = 10.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
+                        }
+                    }
+                }
+                // 3D-переключатель — чип той же высоты, что и вывод звука
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (spatialAudio) c.accentVar.copy(alpha = 0.9f) else c.bgCard)
+                        .clickable { onSpatialToggle(!spatialAudio) }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Rounded.SurroundSound, null, tint = if (spatialAudio) c.bgDeep else c.textSecondary, modifier = Modifier.size(18.dp))
+                        Text(
+                            if (spatialAudio) "3D вкл" else "3D выкл",
+                            color = if (spatialAudio) c.bgDeep else c.textSecondary,
+                            fontFamily = font,
+                            fontSize = 10.sp,
+                            fontWeight = if (spatialAudio) FontWeight.Bold else FontWeight.Normal,
+                        )
+                    }
+                }
+            }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(if (safe || !enabled) c.bgCard else c.accent.copy(alpha = 0.10f))
-            .padding(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(if (safe || !enabled) c.bgElevated else c.accent.copy(alpha = 0.18f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Rounded.TipsAndUpdates, null, tint = if (safe || !enabled) c.textSecondary else c.accent, modifier = Modifier.size(20.dp))
-        }
-        Column(Modifier.weight(1f)) {
-            Text("Анти-клип ассистент", color = c.textPrimary, fontFamily = font, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Spacer(Modifier.height(6.dp))
+
+            // ── Предусиление и баланс ────────────────────────────────────────
+            EqPreAmpAndBalanceSection(
+                preampGain = preampGain,
+                audioBalance = audioBalance,
+                enabled = enabled,
+                onPreampChange = onPreampChange,
+                onBalanceChange = onBalanceChange,
+            )
+
+            Spacer(Modifier.height(6.dp))
+
+            // ── Сбросить / Сохранить ─────────────────────────────────────────
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onReset,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = c.textSecondary),
+                    border = BorderStroke(1.dp, c.divider),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Сбросить", fontFamily = font, fontSize = 13.sp)
+                }
+                Button(
+                    onClick = onSave,
+                    colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.bgDeep),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.Save, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Сохранить", fontFamily = font, fontSize = 13.sp)
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
             Text(
-                if (!enabled) "Сначала включите эквалайзер, затем можно автоматически подобрать headroom."
-                else if (safe) "Headroom в норме. Peak ${peak.roundToInt()} dB, preamp ${preampGain.roundToInt()} dB."
-                else "Текущий пик ${peak.roundToInt()} dB. Для безопасного запаса советую preamp ${suggested.roundToInt()} dB.",
-                color = c.textSecondary,
-                fontFamily = font,
-                fontSize = 11.sp,
-                lineHeight = 15.sp
+                "Текущий профиль: $selectedPresetName",
+                color = c.textDisabled, fontFamily = font, fontSize = 11.sp
             )
-        }
-        FilledTonalButton(
-            onClick = { onApply(suggested) },
-            enabled = enabled && !safe,
-            colors = ButtonDefaults.filledTonalButtonColors(
-                containerColor = c.accent.copy(alpha = 0.18f),
-                contentColor = c.accent
-            )
-        ) {
-            Text("Применить", fontFamily = font, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -594,7 +642,8 @@ fun EqSpectrumVisualizer(gains: List<Float>, enabled: Boolean) {
 fun EqBandSliders(
     gains: List<Float>,
     enabled: Boolean,
-    onGainChange: (Int, Float) -> Unit
+    onGainChange: (Int, Float) -> Unit,
+    sliderHeight: Dp = 130.dp
 ) {
     val c = MaterialTheme.colorScheme
 
@@ -615,6 +664,7 @@ fun EqBandSliders(
                     label = label,
                     gain = gain,
                     enabled = enabled,
+                    sliderHeight = sliderHeight,
                     onGainChange = { onGainChange(i, it) }
                 )
             }
@@ -627,7 +677,8 @@ private fun SingleBandSlider(
     label: String,
     gain: Float,
     enabled: Boolean,
-    onGainChange: (Float) -> Unit
+    onGainChange: (Float) -> Unit,
+    sliderHeight: Dp = 130.dp
 ) {
     val c = MaterialTheme.colorScheme
     val font = LocalAppFontFamily.current
@@ -642,6 +693,11 @@ private fun SingleBandSlider(
 
     var accumulatedDrag by remember { mutableFloatStateOf(0f) }
     var lastHapticGain by remember { mutableFloatStateOf(gain) }
+    // Свежий gain внутри долгоживущего pointerInput: ключ ЖЕСТА — только enabled.
+    // Раньше ключ включал gain, и на каждом шаге драга pointerInput перезапускался,
+    // на мгновение переставая потреблять события — вертикальный скролл экрана
+    // перехватывал жест, и меню «уезжало» при движении рычажка.
+    val latestGain by rememberUpdatedState(gain)
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -655,17 +711,16 @@ private fun SingleBandSlider(
         )
         Spacer(Modifier.height(4.dp))
 
-        val sliderHeightDp = 130.dp
         val density = androidx.compose.ui.platform.LocalDensity.current
-        val sliderHeightPx = with(density) { sliderHeightDp.toPx() }
+        val sliderHeightPx = with(density) { sliderHeight.toPx() }
 
         Box(
             modifier = Modifier
                 .width(24.dp)
-                .height(sliderHeightDp)
+                .height(sliderHeight)
                 .clip(RoundedCornerShape(12.dp))
                 .background(c.bgElevated)
-                .pointerInput(enabled, gain) {
+                .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -679,9 +734,9 @@ private fun SingleBandSlider(
                             accumulatedDrag += dy
                             change.consume()
                             val dbPerPixel = 24f / sliderHeightPx
-                            val rawNew = gain - accumulatedDrag * dbPerPixel
+                            val rawNew = latestGain - accumulatedDrag * dbPerPixel
                             val snapped = rawNew.coerceIn(-12f, 12f).let { (it * 2f).roundToInt() / 2f }
-                            if (snapped != gain) {
+                            if (snapped != latestGain) {
                                 if (kotlin.math.abs(snapped - lastHapticGain) >= 1f) {
                                     haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                                     lastHapticGain = snapped
@@ -832,19 +887,6 @@ fun EqualizerSheetContent(
 
         Spacer(Modifier.height(4.dp))
 
-        Box(Modifier.padding(horizontal = 16.dp)) {
-            EqStudioOverviewCard(
-                enabled = enabled,
-                presetName = selectedPreset.name,
-                audioOutput = audioOutput,
-                spatialAudio = spatialAudio,
-                preampGain = preampGain,
-                audioBalance = audioBalance,
-                gains = gains
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-
         EqSpectrumVisualizer(gains = animatedGains, enabled = enabled)
         Spacer(Modifier.height(8.dp))
 
@@ -862,19 +904,6 @@ fun EqualizerSheetContent(
             EqKnobCard("Бас", gains.take(3).average().toFloat(), Modifier.weight(1f), c.accent, enabled)
             EqKnobCard("Средние", gains.subList(3, 7).average().toFloat(), Modifier.weight(1f), c.accentVar, enabled)
             EqKnobCard("Высокие", gains.takeLast(3).average().toFloat(), Modifier.weight(1f), c.accentMuted, enabled)
-        }
-        Spacer(Modifier.height(12.dp))
-
-        Box(Modifier.padding(horizontal = 16.dp)) {
-            EqHeadroomAssistantCard(
-                gains = gains,
-                preampGain = preampGain,
-                enabled = enabled,
-                onApply = { suggested ->
-                    preampGain = suggested
-                    viewModel.setPreAmpGain(suggested)
-                }
-            )
         }
         Spacer(Modifier.height(12.dp))
 

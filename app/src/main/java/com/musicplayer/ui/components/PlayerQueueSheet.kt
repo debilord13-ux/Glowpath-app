@@ -33,10 +33,12 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -88,17 +90,21 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetScaffoldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -137,10 +143,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.musicplayer.data.RepeatMode
 import com.musicplayer.data.Song
-import com.musicplayer.ui.screens.formatSleepTimerDuration
+import com.musicplayer.data.log.AppLogger
 import com.musicplayer.ui.theme.LocalAppFontFamily
 import com.musicplayer.viewmodel.MusicViewModel
 import com.musicplayer.viewmodel.SleepTimerAction
@@ -148,6 +155,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sign
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 private val QueueTitleRowHeight = 48.dp
@@ -501,7 +509,7 @@ fun PlayerQueueHost(
                         display = display,
                         panelMode = panelMode,
                         onPanelModeChange = { panelMode = it },
-                        sleepTimerPanel = { SleepTimerQuickPanel(viewModel, vivid) },
+                        sleepTimerPanel = { SleepTimerPanel(viewModel, isPlaying, vivid) },
                         onExpand = { scope.launch { sheetState.bottomSheetState.expand() } },
                         onTogglePlayback = { viewModel.togglePlayPause() },
                         onPlayAt = { index -> viewModel.playQueueItem(index) },
@@ -920,7 +928,10 @@ private fun PlayerQueueSheetContent(
             label = "queue-panel",
         ) { mode ->
             if (mode == PlayerQueuePanelMode.SLEEP_TIMER) {
-                Box(Modifier.fillMaxWidth()) { sleepTimerPanel() }
+                // Панель таймера занимает ТУ ЖЕ высоту, что раскрытая очередь:
+                // fillMaxSize внутри AnimatedContent растягивает её на весь
+                // доступный остаток шторки, как список треков при полном открытии.
+                Box(Modifier.fillMaxSize()) { sleepTimerPanel() }
             } else {
                 // Обёртка Box — чтобы кнопка «К началу» лежала ПОВЕРХ списка очереди.
                 Box(Modifier.fillMaxWidth()) {
@@ -1301,11 +1312,27 @@ private fun QueuePanelModeTab(
     }
 }
 
-/** Панель таймера сна внутри нижней панели плеера: статус + быстрые пресеты. */
-@OptIn(ExperimentalMaterial3Api::class)
+/** «0:30:00» — общий формат длительности таймера (часы:минуты:секунды). */
+internal fun formatSleepTimerDuration(totalSeconds: Int): String {
+    val safeSeconds = totalSeconds.coerceAtLeast(0)
+    val hours = safeSeconds / 3600
+    val minutes = (safeSeconds % 3600) / 60
+    val seconds = safeSeconds % 60
+    return "%d:%02d:%02d".format(hours, minutes, seconds)
+}
+
+/**
+ * Панель таймера сна внутри нижней панели плеера.
+ *
+ * Как в таймерах приложений часов: три вертикальные секции ЧЧ:ММ:СС, которые
+ * листаются вверх-вниз со снапом, и кнопка «Старт» под ними. Кнопка запускает
+ * музыку (если она была выключена) и включает таймер; если таймер уже идёт —
+ * отменяет его. Высота панели совпадает с высотой раскрытой очереди.
+ */
 @Composable
-private fun SleepTimerQuickPanel(
+private fun SleepTimerPanel(
     viewModel: MusicViewModel,
+    isPlaying: Boolean,
     vivid: Color,
 ) {
     val state by viewModel.sleepTimerState.collectAsState()
@@ -1313,92 +1340,310 @@ private fun SleepTimerQuickPanel(
     val font = LocalAppFontFamily.current
     val ink = queueAccentInk(vivid)
 
+    var selectedHours by rememberSaveable { mutableIntStateOf(0) }
+    var selectedMinutes by rememberSaveable { mutableIntStateOf(30) }
+    var selectedSeconds by rememberSaveable { mutableIntStateOf(0) }
+    val selectedTotal = selectedHours * 3600 + selectedMinutes * 60 + selectedSeconds
+
+    // Пока таймер идёт: колесики показывают оставшееся время (тикают вниз),
+    // крутить их руками нельзя. После отмены — снова ручной выбор.
+    if (state.isRunning) {
+        LaunchedEffect(state.remainingSeconds) {
+            val s = state.remainingSeconds.coerceAtLeast(0)
+            selectedHours = s / 3600
+            selectedMinutes = (s % 3600) / 60
+            selectedSeconds = s % 60
+        }
+    }
+
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .fillMaxSize()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (state.isRunning) {
+        // ── Статус / заголовок ───────────────────────────────────────────────
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                text = formatSleepTimerDuration(state.remainingSeconds),
-                style = MaterialTheme.typography.headlineMedium,
-                fontFamily = font,
-                fontWeight = FontWeight.Bold,
-                color = colors.onSurface,
-            )
-            Text(
-                text = buildString {
-                    if (state.stopAfterTrack && state.remainingSeconds <= 0) {
-                        append("Остановимся после текущего трека")
-                    } else {
-                        append(if (state.action == SleepTimerAction.PAUSE) "Действие: пауза" else "Действие: стоп")
-                        if (state.fadeOut) append(" · плавное затухание")
-                        if (state.stopAfterTrack) append(" · после текущего трека")
-                    }
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                fontFamily = font,
-                color = colors.onSurfaceVariant,
-            )
-            Surface(
-                onClick = { viewModel.cancelSleepTimer() },
-                shape = RoundedCornerShape(14.dp),
-                color = vivid.copy(alpha = 0.16f).compositeOver(colors.surfaceContainerHigh),
-                contentColor = ink,
-            ) {
-                Text(
-                    text = "Отменить таймер",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontFamily = font,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                )
-            }
-        } else {
-            Text(
-                text = "Таймер сна",
+                text = if (state.isRunning) "Таймер идёт" else "Таймер сна",
                 style = MaterialTheme.typography.titleMedium,
                 fontFamily = font,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.onSurface,
             )
             Text(
-                text = "Музыка плавно затихнет и встанет на паузу через:",
+                text = if (state.isRunning) {
+                    buildString {
+                        append("Осталось ${formatSleepTimerDuration(state.remainingSeconds)}")
+                        append(" · затем пауза и плавное затухание")
+                    }
+                } else {
+                    "Музыка затихнет и встанет на паузу через:"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 fontFamily = font,
                 color = colors.onSurfaceVariant,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(15, 30, 60, 90).forEach { minutes ->
-                    Surface(
-                        onClick = {
-                            viewModel.startSleepTimer(
-                                hours = 0,
-                                minutes = minutes,
-                                fadeOut = true,
-                                stopAfterTrack = false,
-                                action = SleepTimerAction.PAUSE,
-                            )
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.onSurface.copy(alpha = 0.06f),
-                        contentColor = colors.onSurface,
-                    ) {
-                        Text(
-                            text = "$minutes мин",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontFamily = font,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        )
+        }
+
+        // ── Колесики ЧЧ:ММ:СС ────────────────────────────────────────────────
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentAlignment = Alignment.Center,
+        ) {
+            val itemHeight = 56.dp
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SleepTimerWheelColumn(
+                    label = "Часы",
+                    values = remember { (0..23).toList() },
+                    selectedValue = selectedHours,
+                    enabled = !state.isRunning,
+                    itemHeight = itemHeight,
+                    onSelectedValueChange = { selectedHours = it },
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = ":",
+                    color = colors.onSurface.copy(alpha = 0.6f),
+                    fontFamily = font,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 30.sp,
+                )
+                SleepTimerWheelColumn(
+                    label = "Минуты",
+                    values = remember { (0..59).toList() },
+                    selectedValue = selectedMinutes,
+                    enabled = !state.isRunning,
+                    itemHeight = itemHeight,
+                    onSelectedValueChange = { selectedMinutes = it },
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = ":",
+                    color = colors.onSurface.copy(alpha = 0.6f),
+                    fontFamily = font,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 30.sp,
+                )
+                SleepTimerWheelColumn(
+                    label = "Секунды",
+                    values = remember { (0..59).toList() },
+                    selectedValue = selectedSeconds,
+                    enabled = !state.isRunning,
+                    itemHeight = itemHeight,
+                    onSelectedValueChange = { selectedSeconds = it },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        // ── Кнопка Старт / Отменить ──────────────────────────────────────────
+        Surface(
+            onClick = {
+                if (state.isRunning) {
+                    viewModel.cancelSleepTimer()
+                } else {
+                    AppLogger.event(
+                        "Сон-таймер",
+                        "Старт из панели: выбрано ${formatSleepTimerDuration(selectedTotal)}" +
+                            (if (!isPlaying) ", музыка была выключена — запускаю" else "")
+                    )
+                    // Запускаем музыку, если она была выключена, и включаем таймер.
+                    if (!isPlaying) viewModel.togglePlayPause()
+                    viewModel.startSleepTimer(
+                        hours = selectedHours,
+                        minutes = selectedMinutes,
+                        seconds = selectedSeconds,
+                        fadeOut = true,
+                        stopAfterTrack = false,
+                        action = SleepTimerAction.PAUSE,
+                    )
+                }
+            },
+            enabled = state.isRunning || selectedTotal > 0,
+            shape = RoundedCornerShape(16.dp),
+            color = if (state.isRunning) {
+                colors.onSurface.copy(alpha = 0.08f)
+            } else {
+                vivid
+            },
+            contentColor = if (state.isRunning) colors.onSurface else ink,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                Text(
+                    text = if (state.isRunning) {
+                        "Отменить таймер"
+                    } else {
+                        if (!isPlaying) "Старт — включить музыку и таймер" else "Старт"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    fontFamily = font,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+/** Колонка колесика с подписью («Часы», «Минуты», «Секунды») и подсветкой центра. */
+@Composable
+private fun SleepTimerWheelColumn(
+    label: String,
+    values: List<Int>,
+    selectedValue: Int,
+    enabled: Boolean,
+    itemHeight: Dp,
+    onSelectedValueChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val font = LocalAppFontFamily.current
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = label,
+            color = colors.onSurfaceVariant.copy(alpha = 0.6f),
+            fontFamily = font,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 11.sp,
+        )
+        Box(modifier = Modifier.fillMaxWidth().height(itemHeight * 5)) {
+            // Полоска-подсветка выбранного значения в центре колесика.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth()
+                    .height(itemHeight)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.onSurface.copy(alpha = 0.07f)),
+            )
+            SleepTimerWheelPicker(
+                values = values,
+                selectedValue = selectedValue,
+                enabled = enabled,
+                itemHeight = itemHeight,
+                onSelectedValueChange = onSelectedValueChange,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+/**
+ * Вертикальное колесико цифр со снапом, как в таймерах приложений часов.
+ *
+ * Отличие от классических реализаций: размер цифры ПОСТОЯННЫЙ (не меняется
+ * скачком при каждом изменении центрального значения), а ощущение анимации
+ * даёт непрерывные масштаб и прозрачность, плавно зависящие от ДРОБНОГО
+ * расстояния пункта до центра во время прокрутки.
+ */
+@Composable
+private fun SleepTimerWheelPicker(
+    values: List<Int>,
+    selectedValue: Int,
+    enabled: Boolean,
+    itemHeight: Dp,
+    onSelectedValueChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val font = LocalAppFontFamily.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val itemHeightPx = remember(itemHeight, density) { with(density) { itemHeight.roundToPx() } }
+    val initialIndex = values.indexOf(selectedValue).takeIf { it >= 0 } ?: 0
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
+    val flingBehavior = rememberSnapFlingBehavior(lazyListState = listState)
+    val latestOnSelectedValueChange by rememberUpdatedState(onSelectedValueChange)
+    val latestSelectedValue by rememberUpdatedState(selectedValue)
+    var lastFeedbackIndex by remember(values) { mutableIntStateOf(-1) }
+
+    // Центральное значение по мере прокрутки: колбэк наружу + тактильный отклик.
+    LaunchedEffect(listState, values, enabled) {
+        snapshotFlow { listState.firstVisibleItemScrollOffset to listState.firstVisibleItemIndex }
+            .collectLatest { (offset, index) ->
+                val current = (if (offset > itemHeightPx / 2) index + 1 else index)
+                    .coerceIn(0, values.lastIndex)
+                val currentValue = values[current]
+                if (currentValue != latestSelectedValue) {
+                    latestOnSelectedValueChange(currentValue)
+                }
+                if (current != lastFeedbackIndex) {
+                    if (lastFeedbackIndex != -1 && enabled) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     }
+                    lastFeedbackIndex = current
                 }
             }
-            Text(
-                text = "Точные интервалы и действия — в Настройках → Таймер сна",
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = font,
-                color = colors.onSurfaceVariant,
-            )
+    }
+
+    // Внешнее изменение значения (например, тикающий отсчёт) — плавный доскролл.
+    LaunchedEffect(selectedValue, values) {
+        val targetIndex = values.indexOf(selectedValue).takeIf { it >= 0 } ?: 0
+        if (
+            !listState.isScrollInProgress &&
+            (listState.firstVisibleItemIndex != targetIndex || listState.firstVisibleItemScrollOffset != 0)
+        ) {
+            listState.animateScrollToItem(targetIndex)
+        }
+    }
+
+    // Дробное (0..1) расстояние каждого видимого пункта до центра колесика:
+    // пересчитывается непрерывно во время прокрутки — отсюда плавная анимация.
+    val centerFraction by remember(listState, itemHeightPx) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val center = (info.viewportStartOffset + info.viewportEndOffset) / 2f
+            val half = itemHeightPx.toFloat().coerceAtLeast(1f)
+            info.visibleItemsInfo.associate { item ->
+                val itemCenter = item.offset + item.size / 2f
+                item.index to (abs(itemCenter - center) / half).coerceIn(0f, 1f)
+            }
+        }
+    }
+
+    LazyColumn(
+        state = listState,
+        flingBehavior = flingBehavior,
+        userScrollEnabled = enabled,
+        modifier = modifier,
+        contentPadding = PaddingValues(vertical = itemHeight * 2),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        itemsIndexed(values, key = { _, value -> value }) { index, value ->
+            val fraction = centerFraction[index] ?: 1f
+            val scale = 1f - 0.30f * fraction
+            val alpha = (1f - 0.62f * fraction) * if (enabled) 1f else 0.5f
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(itemHeight),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = value.toString().padStart(2, '0'),
+                    color = colors.onSurface,
+                    fontFamily = font,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 40.sp,
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        this.alpha = alpha
+                    },
+                )
+            }
         }
     }
 }

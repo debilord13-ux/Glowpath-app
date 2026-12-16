@@ -286,40 +286,54 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingEqSessionId: Int = -1
 
     fun updateEqGains(gains: List<Float>) {
+        // Непрерывный драг рычажков: пишем в журнал не чаще раза в 400 мс на ключ.
+        AppLogger.debugThrottled("eq-gains", 400L, "Эквалайзер") {
+            "Полосы (dB): " + gains.joinToString(" ") { "%.1f".format(it) }
+        }
         _eqGains.value = gains
         prefs.saveEqGains(gains)
         applyEqToPlayer()
     }
 
     fun setEqEnabled(enabled: Boolean) {
+        AppLogger.event("Эквалайзер", if (enabled) "Включён" else "Выключен")
         _eqEnabled.value = enabled
         prefs.saveEqEnabled(enabled)
         androidEqualizer?.enabled = enabled
     }
 
     fun setEqPresetName(name: String) {
+        AppLogger.event("Эквалайзер", "Пресет: $name")
         _eqPresetName.value = name
         prefs.saveEqPresetName(name)
     }
 
     fun setAudioOutput(output: String) {
+        AppLogger.event("Эквалайзер", "Вывод звука: $output")
         _audioOutput.value = output
         prefs.saveAudioOutput(output)
     }
 
     fun setSpatialAudio(enabled: Boolean) {
+        AppLogger.event("Эквалайзер", "3D-звук ${if (enabled) "включён" else "выключен"}")
         _spatialAudio.value = enabled
         prefs.saveSpatialAudio(enabled)
         androidVirtualizer?.enabled = enabled
     }
 
     fun setPreAmpGain(gain: Float) {
+        AppLogger.debugThrottled("eq-preamp", 500L, "Эквалайзер") {
+            "Pre-Amp: %.1f dB".format(gain)
+        }
         _preampGain.value = gain.coerceIn(-12f, 12f)
         prefs.savePreAmpGain(_preampGain.value)
         applyVolumeWithBalance()
     }
 
     fun setAudioBalance(balance: Float) {
+        AppLogger.debugThrottled("eq-balance", 500L, "Эквалайзер") {
+            "Баланс Л/П: %.2f".format(balance)
+        }
         _audioBalance.value = balance.coerceIn(-1f, 1f)
         prefs.saveAudioBalance(_audioBalance.value)
         applyVolumeWithBalance()
@@ -836,6 +850,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             if (!_isPlaying.value) togglePlayPause()
             return
         }
+        AppLogger.event("Очередь", "Тап по треку очереди: «${target.title}» (позиция $index)")
         clearRedoStack()
         if (queue.shuffled) {
             // Тот же индексный пространство, на котором построен playerQueue():
@@ -862,6 +877,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (from == to) return
         val queue = playerQueue()
         if (from !in queue.songs.indices || to !in queue.songs.indices) return
+        AppLogger.event(
+            "Очередь",
+            "Порядок очереди изменён: $from → $to («${queue.songs.getOrNull(from)?.title ?: "?"}»)"
+        )
         if (queue.shuffled) {
             // Двигать можно только будущие треки: история и текущий фиксированы.
             if (from <= queue.currentIndex || to <= queue.currentIndex) return
@@ -878,6 +897,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun moveQueueItemNext(index: Int) {
         val queue = playerQueue()
         if (index !in queue.songs.indices || index == queue.currentIndex) return
+        AppLogger.event("Очередь", "Слушать следующим: «${queue.songs.getOrNull(index)?.title ?: "?"}»")
         if (queue.shuffled) {
             if (index <= queue.currentIndex) return
             val moved = shuffleRemaining.removeAt(index - queue.currentIndex - 1)
@@ -895,6 +915,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun removeQueueItem(index: Int) {
         val queue = playerQueue()
         if (queue.songs.size <= 1 || index !in queue.songs.indices) return
+        AppLogger.event("Очередь", "Убран из очереди: «${queue.songs.getOrNull(index)?.title ?: "?"}»")
         if (queue.shuffled) {
             when {
                 index == queue.currentIndex -> {
@@ -2360,8 +2381,35 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateSettings(settings: PlayerSettings) {
+        val old = _settings.value
         _settings.value = settings
         debouncedSaveSettings(settings)
+        // Журнал: пишем, какие именно поля настроек изменились (без спама —
+        // только реально изменившиеся), чтобы видеть каждое действие пользователя.
+        val changes = mutableListOf<String>()
+        if (old.theme != settings.theme)                     changes += "тема=${settings.theme.name}"
+        if (old.interfaceStyle != settings.interfaceStyle)   changes += "стиль=${settings.interfaceStyle.name}"
+        if (old.selectedFontId != settings.selectedFontId)   changes += "шрифт=${settings.selectedFontId}"
+        if (old.customFontUri != settings.customFontUri)     changes += "свой шрифт=${settings.customFontUri.isNotBlank()}"
+        if (old.sortOrder != settings.sortOrder)             changes += "сортировка=${settings.sortOrder.name}"
+        if (old.useWavySeekBar != settings.useWavySeekBar)   changes += "волнистый ползунок=${settings.useWavySeekBar}"
+        if (old.coloredPlayerButtons != settings.coloredPlayerButtons) changes += "кнопки в цвет трека=${settings.coloredPlayerButtons}"
+        if (old.coloredQueuePanel != settings.coloredQueuePanel)       changes += "панель очереди в цвет трека=${settings.coloredQueuePanel}"
+        if (old.compactEqualizer != settings.compactEqualizer)         changes += "компактный эквалайзер=${settings.compactEqualizer}"
+        if (old.shuffleEnabled != settings.shuffleEnabled)   changes += "перемешивание=${settings.shuffleEnabled}"
+        if (old.repeatMode != settings.repeatMode)           changes += "повтор=${settings.repeatMode.name}"
+        if (old.crossfadeDuration != settings.crossfadeDuration) changes += "кроссфейд=${settings.crossfadeDuration}мс"
+        if (old.manualSwitchAnimation != settings.manualSwitchAnimation) changes += "плавное переключение=${settings.manualSwitchAnimation}"
+        if (old.manualSwitchFadeMs != settings.manualSwitchFadeMs)       changes += "фейд переключения=${settings.manualSwitchFadeMs}мс"
+        if (old.showHiddenTracks != settings.showHiddenTracks) changes += "скрытые треки=${settings.showHiddenTracks}"
+        if (old.pauseOnHeadphoneDisconnect != settings.pauseOnHeadphoneDisconnect) changes += "пауза при отключении наушников=${settings.pauseOnHeadphoneDisconnect}"
+        if (old.screenTransitionAnim != settings.screenTransitionAnim) changes += "анимация экранов №${settings.screenTransitionAnim}"
+        if (old.tabSwitchAnim != settings.tabSwitchAnim)     changes += "анимация вкладок №${settings.tabSwitchAnim}"
+        if (old.playerEnterAnim != settings.playerEnterAnim) changes += "анимация плеера №${settings.playerEnterAnim}"
+        if (old.uiScale != settings.uiScale)                 changes += "масштаб UI=${settings.uiScale}"
+        if (changes.isNotEmpty()) {
+            AppLogger.event("Настройки", "Изменено: ${changes.joinToString("; ")}")
+        }
     }
 
     // ── Internal ──────────────────────────────────────────────────────────────
@@ -2481,13 +2529,21 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun startSleepTimer(
         hours: Int,
         minutes: Int,
+        seconds: Int = 0,
         fadeOut: Boolean,
         stopAfterTrack: Boolean,
         action: SleepTimerAction
     ) {
         sleepTimerJob?.cancel()
-        val totalSeconds = hours * 3600 + minutes * 60
+        val totalSeconds = hours * 3600 + minutes * 60 + seconds
         if (totalSeconds <= 0 && !stopAfterTrack) return
+
+        val timeText = "%d:%02d:%02d".format(hours, minutes, seconds)
+        AppLogger.event(
+            "Сон-таймер",
+            "Запущен на $timeText — затухание: $fadeOut, после трека: $stopAfterTrack, " +
+                "действие: ${if (action == SleepTimerAction.PAUSE) "пауза" else "стоп"}"
+        )
 
         _sleepTimerState.value = SleepTimerState(
             isRunning = true,
@@ -2505,6 +2561,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 // Fade out: gradually lower volume in the last 30 seconds
                 if (fadeOut && remaining in 1..30) {
                     val volumeFraction = remaining / 30f
+                    AppLogger.debugThrottled("sleep-fade", 2000L, "Сон-таймер") {
+                        "Затухание: громкость ${(volumeFraction * 100).toInt()}%"
+                    }
                     applyPlaybackVolume(volumeFraction)
                 }
                 _sleepTimerState.value = _sleepTimerState.value.copy(remainingSeconds = remaining)
@@ -2518,6 +2577,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             // Execute the action
+            AppLogger.event(
+                "Сон-таймер",
+                if (action == SleepTimerAction.PAUSE) "Время вышло — ставлю музыку на паузу"
+                else "Время вышло — останавливаю воспроизведение"
+            )
             when (action) {
                 SleepTimerAction.PAUSE -> {
                     if (_isPlaying.value) togglePlayPause()
@@ -2539,6 +2603,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         sleepTimerJob = null
         // Restore volume in case fade-out was active
         applyPlaybackVolume(1f)
+        AppLogger.event(
+            "Сон-таймер",
+            "Отменён пользователем (осталось ${_sleepTimerState.value.remainingSeconds} с)"
+        )
         _sleepTimerState.value = SleepTimerState()
     }
 
