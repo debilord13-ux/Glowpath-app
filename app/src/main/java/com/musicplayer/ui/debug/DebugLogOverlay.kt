@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.musicplayer.data.log.AppLogger
+import com.musicplayer.data.log.JankMonitor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -96,10 +97,19 @@ object DebugOverlayController {
         private set
 
     fun show() {
+        // Порядок важен: сначала открываем гейт журналирования (AppLogger сам
+        // напишет «Журналирование включено»), затем поднимаем монитор кадров —
+        // его стартовая запись тоже должна попасть в журнал.
+        AppLogger.setConsoleOpen(true)
+        JankMonitor.start()
         visible = true
     }
 
     fun hide() {
+        // Сначала глушим монитор кадров (его запись «остановлен» ещё попадёт
+        // в журнал), потом закрываем гейт — без открытой менюшки логи не пишем.
+        JankMonitor.stop()
+        AppLogger.setConsoleOpen(false)
         visible = false
     }
 }

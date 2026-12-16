@@ -51,8 +51,10 @@ internal fun AboutIdentity(horizontal: Boolean = false) {
         when {
             debugTaps >= 5 -> {
                 debugTaps = 0
-                AppLogger.event("Журнал", "Панель логов открыта (5 тапов по логотипу)")
+                // Сначала открываем окно (оно же включает журналирование),
+                // и только потом пишем событие — иначе гейт его проглотил бы.
                 DebugOverlayController.show()
+                AppLogger.event("Журнал", "Панель логов открыта (5 тапов по логотипу)")
             }
             debugTaps >= 3 -> Toast.makeText(
                 context,

@@ -219,6 +219,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     val customArtistMap: StateFlow<Map<Long, String>> = _customArtistMap.asStateFlow()
 
     fun setCustomTitle(songId: Long, title: String?) {
+        AppLogger.event("Медиатека", if (title.isNullOrBlank()) "Сброшено своё название трека #$songId" else "Своё название трека #$songId: «$title»")
         val updated = _customTitleMap.value.toMutableMap()
         if (title.isNullOrBlank()) updated.remove(songId) else updated[songId] = title
         _customTitleMap.value = updated
@@ -226,6 +227,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setCustomArtist(songId: Long, artist: String?) {
+        AppLogger.event("Медиатека", if (artist.isNullOrBlank()) "Сброшен свой исполнитель трека #$songId" else "Свой исполнитель трека #$songId: «$artist»")
         val updated = _customArtistMap.value.toMutableMap()
         if (artist.isNullOrBlank()) updated.remove(songId) else updated[songId] = artist
         _customArtistMap.value = updated
@@ -238,6 +240,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     val topBarSettings: StateFlow<com.musicplayer.data.TopBarSettings> = _topBarSettings.asStateFlow()
 
     fun updateTopBarSettings(t: com.musicplayer.data.TopBarSettings) {
+        AppLogger.d("Настройки", "Обновлены настройки верхней панели")
         _topBarSettings.value = t
         prefs.saveTopBarSettings(t)
     }
@@ -252,7 +255,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val _eqPresetName = MutableStateFlow(prefs.loadEqPresetName())
     val eqPresetName: StateFlow<String> = _eqPresetName.asStateFlow()
 
-    private val _audioOutput = MutableStateFlow(prefs.loadAudioOutput())  // "STEREO", "EARPIECE", "SPEAKER"
+    private val _audioOutput = MutableStateFlow(prefs.loadAudioOutput())
     val audioOutput: StateFlow<String> = _audioOutput.asStateFlow()
 
     private val _spatialAudio = MutableStateFlow(prefs.loadSpatialAudio())
@@ -282,11 +285,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      */
     private var pendingEqualizer: android.media.audiofx.Equalizer? = null
     private var pendingVirtualizer: android.media.audiofx.Virtualizer? = null
-    /** Pre-Amp живёт в аудиоцепи (LoudnessEnhancer), а не множителем громкости:
-     * MediaPlayer.setVolume выше 1.0 не бывает, и положительный preamp раньше
-     * просто «съедал» ползунок громкости (100% и 50% звучали одинаково). */
-    private var androidLoudness: android.media.audiofx.LoudnessEnhancer? = null
-    private var pendingLoudness: android.media.audiofx.LoudnessEnhancer? = null
     private var pendingEqSessionId: Int = -1
 
     fun updateEqGains(gains: List<Float>) {
@@ -300,10 +298,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setEqEnabled(enabled: Boolean) {
-        AppLogger.event("Эквалайзер", if (enabled) "Включён" else "Выключен")
         _eqEnabled.value = enabled
         prefs.saveEqEnabled(enabled)
-        androidEqualizer?.enabled = enabled
+        try { androidEqualizer?.enabled = enabled } catch (_: Exception) {}
+        AppLogger.event(
+            "Эквалайзер",
+            "Эквалайзер ${if (enabled) "включён" else "выключен"} (эффект EQ: enabled=$enabled, сессия $eqSessionId)"
+        )
     }
 
     fun setEqPresetName(name: String) {
@@ -326,39 +327,47 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setPreAmpGain(gain: Float) {
-        AppLogger.debugThrottled("eq-preamp", 500L, "Эквалайзер") {
-            "Pre-Amp: %.1f dB".format(gain)
-        }
         _preampGain.value = gain.coerceIn(-12f, 12f)
         prefs.savePreAmpGain(_preampGain.value)
-        applyPreampToPlayer()
+        // Как в прошлой версии: preamp — МНОЖИТЕЛЬ громкости (кламп ≤ 1.0),
+        // а не LoudnessEnhancer. Подробности — в комментарии у currentUserVolumePair.
+        AppLogger.debugThrottled("eq-preamp", 500L, "Эквалайзер") {
+            val factor = Math.pow(10.0, (_preampGain.value / 20.0).toDouble()).toFloat()
+            val clamped = factor > 1f
+            "Pre-Amp: %.1f дБ (множитель %.2f%s) — громкость переприменена"
+                .format(_preampGain.value, factor, if (clamped) ", усиление ограничено 1.0" else "")
+        }
         applyVolumeWithBalance()
     }
 
     fun setAudioBalance(balance: Float) {
-        AppLogger.debugThrottled("eq-balance", 500L, "Эквалайзер") {
-            "Баланс Л/П: %.2f".format(balance)
-        }
         _audioBalance.value = balance.coerceIn(-1f, 1f)
         prefs.saveAudioBalance(_audioBalance.value)
+        AppLogger.debugThrottled("eq-balance", 500L, "Эквалайзер") {
+            val (l, r) = currentUserVolumePair()
+            "Баланс Л/П: %+.2f → громкость L=%.3f R=%.3f (источник: MusicViewModel.currentUserVolumePair)"
+                .format(_audioBalance.value, l, r)
+        }
         applyVolumeWithBalance()
     }
 
-    /** Применяет текущий preamp к активному и «готовящемуся» LoudnessEnhancer'ам. */
-    private fun applyPreampToPlayer() {
-        val gainMb = (_preampGain.value * 100f).toInt()
-        listOfNotNull(androidLoudness, pendingLoudness).forEach { enhancer ->
-            try { enhancer.setTargetGain(gainMb) } catch (_: Exception) {}
-        }
-    }
-
-    /** Apply current volume + preamp + balance to the player. */
+    /** Apply current volume + preamp + balance to the player.
+     *
+     *  КАК В ПРОШЛОЙ ВЕРСИИ: громкость ставится и напрямую активному плееру
+     *  (MediaPlayer.setVolume), и движку. Прямой вызов делаем только когда
+     *  движок свободен от фейдов/кроссфейда — в эти моменты громкостью владеет
+     *  огибающая, и прямой set дал бы «щелчок» на полную громкость посреди
+     *  плавного старта. */
     private fun applyVolumeWithBalance() {
         val (left, right) = currentUserVolumePair()
-        // Громкость применяет DualPlayerEngine: userVolume * duck * masterEnvelope.
-        // Прямой setVolume на mediaPlayer убран: он игнорировал duck и огибающую
-        // ручного фейда и давал «щелчок» на полный объём в середине плавного старта.
+        if (!dualEngine.isTransitionRunning() && dualEngine.currentMasterEnvelope() >= 0.999f) {
+            try { mediaPlayer?.setVolume(left, right) } catch (_: Exception) {}
+        }
         dualEngine.setUserVolume(left, right)
+        AppLogger.debugThrottled("volume-apply", 500L, "Громкость") {
+            "Применена громкость: L=%.3f R=%.3f (слайдер %d%%, preamp %.1f дБ, баланс %+.2f, источник: MusicViewModel.currentUserVolumePair)"
+                .format(left, right, (_volume.value * 100).toInt(), _preampGain.value, _audioBalance.value)
+        }
     }
 
     /** Прямая установка громкости активному плееру (для фейдов сна/утки). */
@@ -373,6 +382,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 (right * fraction).coerceIn(0f, 1f)
             )
         } catch (_: Exception) {}
+        AppLogger.debugThrottled("volume-direct", 500L, "Громкость") {
+            "Прямая громкость активному плееру: множитель %.2f → L=%.3f R=%.3f (источник: MusicViewModel.applyPlaybackVolume)"
+                .format(fraction, left * fraction, right * fraction)
+        }
     }
 
     private fun applyEqToPlayer() {
@@ -394,12 +407,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Освобождает пару эффектов, подготовленную под отменённый/устаревший переход. */
     private fun releasePendingEffects() {
+        val hadPending = pendingEqualizer != null || pendingVirtualizer != null || pendingEqSessionId != -1
+        if (hadPending) {
+            AppLogger.d("Эффекты", "Освобождаю подготовленную пару эффектов (сессия $pendingEqSessionId) — переход отменён/не актуален")
+        }
         try { pendingEqualizer?.release() } catch (_: Exception) {}
         try { pendingVirtualizer?.release() } catch (_: Exception) {}
-        try { pendingLoudness?.release() } catch (_: Exception) {}
         pendingEqualizer = null
         pendingVirtualizer = null
-        pendingLoudness = null
         pendingEqSessionId = -1
     }
 
@@ -415,7 +430,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             try { pendingVirtualizer?.enabled = _spatialAudio.value } catch (_: Exception) {}
             return
         }
-        AppLogger.d("Эффекты", "Готовлю EQ/Virtualizer/Pre-Amp заранее под сессию $sessionId")
+        AppLogger.d(
+            "Эффекты",
+            "Готовлю EQ/Virtualizer заранее под сессию $sessionId " +
+                "(EQ=${if (_eqEnabled.value) "вкл" else "выкл"}, 3D=${if (_spatialAudio.value) "вкл" else "выкл"})"
+        )
         releasePendingEffects()
         try {
             pendingEqualizer = android.media.audiofx.Equalizer(0, sessionId).apply {
@@ -432,16 +451,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         } catch (_: Exception) {
             pendingVirtualizer = null
         }
-        // Pre-Amp (LoudnessEnhancer) работает всегда: как и раньше, усиление
-        // применяется независимо от того, включены ли полосы эквалайзера.
-        try {
-            pendingLoudness = android.media.audiofx.LoudnessEnhancer(sessionId).apply {
-                setTargetGain((_preampGain.value * 100f).toInt())
-                enabled = true
-            }
-        } catch (_: Exception) {
-            pendingLoudness = null
-        }
+        // Pre-Amp больше НЕ эффект: усиление живёт множителем громкости,
+        // как в прошлой версии (см. currentUserVolumePair).
         pendingEqSessionId = sessionId
     }
 
@@ -452,29 +463,35 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * в эффект-чейне (именно они давали «испорченный» звук после перехода).
      */
     private fun commitPreparedEffects() {
-        AppLogger.d("Эффекты", "Кроссфейд завершён: подмена пары эффектов в тихой точке")
+        val fromSession = eqSessionId
+        val toSession = pendingEqSessionId
         try { androidEqualizer?.release() } catch (_: Exception) {}
         try { androidVirtualizer?.release() } catch (_: Exception) {}
-        try { androidLoudness?.release() } catch (_: Exception) {}
         androidEqualizer = pendingEqualizer
         androidVirtualizer = pendingVirtualizer
-        androidLoudness = pendingLoudness
         eqSessionId = pendingEqSessionId
         pendingEqualizer = null
         pendingVirtualizer = null
-        pendingLoudness = null
         pendingEqSessionId = -1
         // Переприменяем настройки: пока шёл кроссфейд, пользователь мог менять EQ.
         applyEqToPlayer()
-        applyPreampToPlayer()
         try { androidEqualizer?.enabled = _eqEnabled.value } catch (_: Exception) {}
         try { androidVirtualizer?.enabled = _spatialAudio.value } catch (_: Exception) {}
+        // ВАЖНО ДЛЯ РАЗБОРА «изменившегося звука после перехода»: эта запись
+        // фиксирует смену сессии/состояния эффектов сразу после кроссфейда.
+        AppLogger.event(
+            "Эффекты",
+            "Кроссфейд завершён: подмена пары эффектов в тихой точке " +
+                "(сессия $fromSession → $toSession, EQ=${if (_eqEnabled.value) "вкл" else "выкл"}, " +
+                "3D=${if (_spatialAudio.value) "вкл" else "выкл"}) — смена звучания должна совпадать с этой записью"
+        )
     }
 
     private fun attachEqualizerToSession(sessionId: Int) {
         // Эффекты уже висят на этой сессии — просто переприменяем уровни:
         // пересоздание посреди кроссфейда звучало бы как «сброс на базовые настройки».
         if (androidEqualizer != null && eqSessionId == sessionId) {
+            AppLogger.d("Эффекты", "Сессия $sessionId та же — переприменены уровни EQ/3D, новые объекты не создаются")
             applyEqToPlayer()
             try { androidEqualizer?.enabled = _eqEnabled.value } catch (_: Exception) {}
             try { androidVirtualizer?.enabled = _spatialAudio.value } catch (_: Exception) {}
@@ -483,13 +500,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         // Release old instances (плюс «подготовленные», если запланированный переход был отменён)
+        val oldSession = eqSessionId
         releasePendingEffects()
         androidEqualizer?.release()
         androidVirtualizer?.release()
-        androidLoudness?.release()
         androidEqualizer = null
         androidVirtualizer = null
-        androidLoudness = null
 
         try {
             androidEqualizer = android.media.audiofx.Equalizer(0, sessionId).apply {
@@ -504,14 +520,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
         } catch (_: Exception) {}
 
-        try {
-            androidLoudness = android.media.audiofx.LoudnessEnhancer(sessionId).apply {
-                setTargetGain((_preampGain.value * 100f).toInt())
-                enabled = true
-            }
-        } catch (_: Exception) {}
-
         eqSessionId = sessionId
+        // Подробная запись состояния цепи: пользователь разбирается, почему после
+        // перехода «меняется звук» — теперь прикрепление эффектов видно в логах.
+        AppLogger.event(
+            "Эффекты",
+            "Цепь эффектов прикреплена к сессии $sessionId (была $oldSession): " +
+                "EQ=${if (_eqEnabled.value) "вкл" else "выкл"}, 3D=${if (_spatialAudio.value) "вкл" else "выкл"}, " +
+                "полосы=" + _eqGains.value.joinToString(" ") { "%.1f".format(it) }
+        )
     }
 
     private val _bridgeQueueUris = MutableStateFlow<List<String>>(emptyList())
@@ -777,12 +794,19 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playByQuery(query: String): Song? {
-        val match = searchLibrary(query, limit = 1).firstOrNull() ?: return null
+        val match = searchLibrary(query, limit = 1).firstOrNull() ?: run {
+            AppLogger.d("Воспроизведение", "Запрос «$query» не нашёл трека в библиотеке")
+            return null
+        }
+        AppLogger.event("Воспроизведение", "Запрос «$query» → трек «${match.title}»")
         playSong(match)
         return match
     }
 
     private fun setBridgeQueueFromSongs(songs: List<Song>) {
+        AppLogger.debugThrottled("bridge-queue", 800L, "Очередь") {
+            "Очередь установлена: ${songs.size} треков"
+        }
         _bridgeQueueUris.value = songs
             .distinctBy { it.uri.toString() }
             .map { it.uri.toString() }
@@ -1224,6 +1248,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         mode: String = ExteraGramBridgeContract.TYPE_IMPORT_BATCH,
         onComplete: ((List<Song>) -> Unit)? = null,
     ) {
+        AppLogger.event("Bridge", "Импорт пакета из ExteraGram: ${items.size} позиций, режим $mode")
         viewModelScope.launch {
             if (items.isEmpty()) {
                 onComplete?.invoke(emptyList())
@@ -1307,6 +1332,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopPlaybackFromBridge(clearSong: Boolean = true) {
+        AppLogger.event("Воспроизведение", "Внешняя команда СТОП (bridge/HTTP), clearSong=$clearSong")
         clearRedoStack()
         stopPlayback()
         if (clearSong) {
@@ -1332,6 +1358,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         )
 
     fun playSong(song: Song, preserveBridgeQueue: Boolean = false, animateSwitch: Boolean? = null) {
+        AppLogger.event("Воспроизведение", "Запуск трека «${song.title}» (${if (preserveBridgeQueue) "внутри очереди" else "из библиотеки"})")
         clearRedoStack()
         if (!preserveBridgeQueue) {
             clearBridgeQueue()
@@ -1572,6 +1599,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     mediaPlayer = newMaster
                     try { newMaster.setOnCompletionListener { onSongComplete() } } catch (_: Exception) {}
                     try { newMaster.isLooping = (_settings.value.repeatMode == RepeatMode.ONE) } catch (_: Exception) {}
+                    val swappedSession = try { newMaster.audioSessionId } catch (_: Exception) { -1 }
+                    AppLogger.d("Эффекты", "Мастер сменился после кроссфейда: активная сессия $swappedSession")
                 }
                 // Attach equalizer effects to the new MediaPlayer's audio session
                 try { attachEqualizerToSession(prepared.audioSessionId) } catch (_: Exception) {}
@@ -1613,20 +1642,21 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Пользовательская громкость (после кривой и баланса) — база для фейдов и duck.
+    /** Пользовательская громкость (preamp + баланс) — база для фейдов и duck.
      *
-     *  Слайдер линейный, а слух — нет: линейная шкала амплитуды давала почти
-     *  неслышимую разницу между 100% и 50% (всего −6 дБ). Кубическая кривая
-     *  делает «50%» реальной половиной громкости на слух (−18 дБ).
-     *  Preamp здесь НЕ множится: усиление живёт в аудиоцепи (LoudnessEnhancer),
-     *  а множитель выше 1.0 MediaPlayer'у недоступен — раньше из-за клампа
-     *  весь диапазон 25–100% звучал одинаково. */
+     *  ФОРМУЛА КАК В ПРОШЛОЙ ВЕРСИИ, по просьбе пользователя: линейный слайдер,
+     *  preamp — множитель 10^(дБ/20), результат клампится в 0..1 и подаётся
+     *  напрямую в MediaPlayer.setVolume. Никаких кубических кривых и никакого
+     *  LoudnessEnhancer: всегда-включённый эффект на планшете (Xiaomi + Dolby
+     *  Atmos) ломал громкость — она становилась одинаковой и громкой, игнорируя
+     *  системную, вплоть до «играет при выключенном звуке планшета». */
     private fun currentUserVolumePair(): Pair<Float, Float> {
-        val v = _volume.value.coerceIn(0f, 1f)
-        val amplitude = v * v * v
+        val vol = _volume.value.coerceIn(0f, 1f)
+        val preampFactor = Math.pow(10.0, (_preampGain.value / 20.0).toDouble()).toFloat()
+        val effective = (vol * preampFactor).coerceIn(0f, 1f)
         val balance = _audioBalance.value
-        val left = if (balance > 0) amplitude * (1f - balance) else amplitude
-        val right = if (balance < 0) amplitude * (1f + balance) else amplitude
+        val left = if (balance > 0) effective * (1f - balance) else effective
+        val right = if (balance < 0) effective * (1f + balance) else effective
         return left to right
     }
 
@@ -1774,6 +1804,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Обновляет настройки кроссфейда (вызывается из EditTransitionScreen). */
     fun updateTransitionSettings(settings: TransitionSettings) {
+        AppLogger.event(
+            "Переходы",
+            "Настройки переходов: режим ${settings.mode}, длительность ${settings.durationMs} мс, " +
+                "кривая вх/вых ${settings.curveIn}/${settings.curveOut} — расписание пересобрано"
+        )
         _transitionSettings.value = settings
         prefs.saveTransitionSettings(settings)
         // Переплановываем для текущего трека
@@ -1889,6 +1924,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             audioManager.requestAudioFocus(focusRequest)
         }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
         focusHeld = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        AppLogger.d("Аудиофокус", "Запрос фокуса: ${if (focusHeld) "выдан" else "отказ"}")
         return focusHeld
     }
 
@@ -1896,6 +1932,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (focusHeld) {
             runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
             focusHeld = false
+            AppLogger.d("Аудиофокус", "Фокус отдан системе")
         }
         duckedByFocus = false
         resumeOnFocusGain = false
@@ -1971,12 +2008,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Семантическое «ИГРАТЬ» извне (медиа-кнопки, шторка Telegram): не тоггл. */
     fun externalPlayCommand() {
+        AppLogger.d("Воспроизведение", "Внешняя команда ИГРАТЬ (шторка/медиа-кнопка)")
         if (swallowNextExternalPlay) {
             swallowNextExternalPlay = false
             val fresh = SystemClock.uptimeMillis() - swallowNextExternalPlayAt <= SWALLOW_TTL_MS
             if (fresh) {
                 // Нам посылали «паузу», когда мы уже молчали (гс в TG): его «плей» —
                 // не команда пользователя, музыку самовольно не включаем.
+                AppLogger.d("Воспроизведение", "Внешний «плей» проглочен: это автоответ после гс, не команда пользователя")
                 return
             }
             // Флаг устарел (гс давно кончился, «плей» не пришёл) — считаем команду настоящей.
@@ -1988,12 +2027,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Семантическая «ПАУЗА» извне: глушим только если реально играем. */
     fun externalPauseCommand() {
+        AppLogger.d("Воспроизведение", "Внешняя команда ПАУЗА (шторка/медиа-кнопка)")
         if (_isPlaying.value) {
             pausePlaybackInternal(abandonFocus = false)
         } else {
             // Уже молчали — значит «плей» после гса надо проглотить.
             swallowNextExternalPlay = true
             swallowNextExternalPlayAt = SystemClock.uptimeMillis()
+            AppLogger.d("Воспроизведение", "Пауза пришла в тишине — следующий внешний «плей» будет проглочен")
         }
     }
 
@@ -2027,10 +2068,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setVolume(volume: Float) {
-        _volume.value = volume
-        prefs.saveVolume(volume)
-        AppLogger.debugThrottled("volume", 400L, "Громкость") {
-            "Громкость: ${(volume * 100).toInt()}%"
+        _volume.value = volume.coerceIn(0f, 1f)
+        prefs.saveVolume(_volume.value)
+        AppLogger.eventThrottled("volume", 400L, "Громкость") {
+            val (l, r) = currentUserVolumePair()
+            "Громкость: %d%% → L=%.3f R=%.3f, preamp %.1f дБ (источник: MusicViewModel.currentUserVolumePair)"
+                .format((_volume.value * 100).toInt(), l, r, _preampGain.value)
         }
         applyVolumeWithBalance()
     }
@@ -2038,6 +2081,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun setPlaybackSpeed(speed: Float) {
         _playbackSpeed.value = speed
         prefs.saveSpeed(speed)
+        AppLogger.eventThrottled("speed", 400L, "Воспроизведение") {
+            "Скорость воспроизведения: x%.2f".format(speed)
+        }
         dualEngine.setPlaybackSpeed(speed)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             mediaPlayer?.let { player ->
@@ -2163,6 +2209,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * показывает новый текст (с пословной анимацией, если у строк есть тайминги слов).
      */
     fun saveCustomLyrics(song: Song, lines: List<SyncedLine>, onDone: (Boolean) -> Unit = {}) {
+        AppLogger.event("Тексты", "Сохранение ручной правки текста: «${song.title}» (${lines.size} строк)")
         viewModelScope.launch {
             val saved = try {
                 lyricsRepository.saveCustomLyrics(song.id, lines)
@@ -2178,6 +2225,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Удаляет ручную правку и заново загружает текст из обычных источников. */
     fun resetCustomLyrics(song: Song) {
+        AppLogger.event("Тексты", "Сброшена ручная правка текста: «${song.title}»")
         lyricsRepository.deleteCustomLyrics(song.id)
         if (_currentSong.value?.id == song.id) refreshLyrics()
     }
@@ -2563,6 +2611,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private fun stopProgressTracking() { progressJob?.cancel(); progressJob = null }
 
     private fun stopPlayback() {
+        AppLogger.debugThrottled("stop-playback", 300L, "Воспроизведение") {
+            "Стоп воспроизведения: плеер освобождается (источник: MusicViewModel.stopPlayback)"
+        }
         flushStatsIfNeeded()
         stopProgressTracking()           // ← сначала останавливаем корутину,
         val player = mediaPlayer         //   чтобы она не обратилась к уже
@@ -2737,6 +2788,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         newArtist: String? = null,
         newAlbumArtUri: Uri? = null
     ) {
+        AppLogger.event(
+            "Медиатека",
+            "Метаданные трека «${song.title}»: название=${if (newTitle.isNullOrBlank()) "сброс" else "изменено"}, " +
+                "исполнитель=${if (newArtist.isNullOrBlank()) "сброс" else "изменено"}, " +
+                "обложка=${if (newAlbumArtUri != null) "обновлена" else "не тронута"}"
+        )
         val updated = _songs.value.map {
             if (it.id == song.id) {
                 it.copy(

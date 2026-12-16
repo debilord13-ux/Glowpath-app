@@ -16,8 +16,13 @@ import java.util.Locale
  * соседние кадры тоже вытягиваются), подряд идущие события за окно
  * 250 мс схлопываются в одну запись с худшим значением.
  *
- * Запускается из MainActivity на главном потоке (Choreographer требует
- * Looper.main); в юнит-тестах не используется, все вызовы обёрнуты в try.
+ * Запускается ТОЛЬКО вместе с окном логов (DebugOverlayController):
+ * замер каждого кадра сам стоит небольших затрат, а при закрытой панели
+ * записи всё равно блокируются гейтом в AppLogger. Так что без открытой
+ * менюшки монитор не работает вообще — как просил пользователь.
+ *
+ * Choreographer требует Looper.main — в юнит-тестах не используется,
+ * все вызовы обёрнуты в try.
  */
 object JankMonitor {
 
@@ -65,7 +70,8 @@ object JankMonitor {
         suppressedCount = 0
         suppressedWorstMs = 0.0
         postSelf()
-        AppLogger.i("Зависания", "Монитор микро-зависаний запущен (порог %.0f мс на кадр)"
+        AppLogger.i("Зависания", "Монитор микро-зависаний запущен вместе с окном логов " +
+            "(порог %.0f мс на кадр, источник замера: Choreographer.doFrame — интервал между кадрами)"
             .format(Locale.US, SLOW_FRAME_MS))
     }
 
@@ -76,6 +82,7 @@ object JankMonitor {
             Choreographer.getInstance().removeFrameCallback(callback)
         } catch (_: Throwable) {
         }
+        AppLogger.i("Зависания", "Монитор микро-зависаний остановлен (окно логов закрыто)")
     }
 
     private fun reportSlowFrame(frameMs: Double) {
@@ -98,11 +105,13 @@ object JankMonitor {
         } else {
             ""
         }
+        // Пользователь просил в записях о зависаниях указывать, ОТКУДА взяты
+        // миллисекунды: подписываем метод-источник замера в каждом сообщении.
         AppLogger.timing(
             "Зависания",
             String.format(
                 Locale.US,
-                "Микрозависание UI: кадр %.1f мс вместо 16.6%s",
+                "Микрозависание UI: кадр %.1f мс вместо 16.6%s (источник замера: JankMonitor.doFrame → Choreographer, интервал между кадрами)",
                 frameMs, extra
             ),
             frameMs.toLong()

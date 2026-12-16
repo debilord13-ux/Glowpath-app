@@ -366,7 +366,11 @@ class PreferencesManager(context: Context) {
     fun loadEqPresetName(): String      = prefs.getString("eq_preset_name", "Плоский") ?: "Плоский"
 
     fun saveAudioOutput(output: String) = prefs.edit().putString("audio_output", output).apply()
-    fun loadAudioOutput(): String       = prefs.getString("audio_output", "STEREO") ?: "STEREO"
+
+    /** Вывод звука: приложение всегда играет в СТЕРЕО. Прежние значения
+     *  («Динамик»/«Трубка» из старых версий) нормализуем — других режимов
+     *  больше нет, по просьбе пользователя остаёмся только на стерео. */
+    fun loadAudioOutput(): String = "STEREO"
 
     fun saveSpatialAudio(enabled: Boolean) = prefs.edit().putBoolean("spatial_audio", enabled).apply()
     fun loadSpatialAudio(): Boolean        = prefs.getBoolean("spatial_audio", false)

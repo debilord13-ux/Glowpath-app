@@ -45,6 +45,35 @@ object AppLogger {
     private const val CRASH_KEY_TEXT = "last_crash_text"
     private const val CRASH_KEY_TIME = "last_crash_time"
 
+    /**
+     * ГЕЙТ ЖУРНАЛИРОВАНИЯ: записи собираются ТОЛЬКО когда окно логов открыто.
+     *
+     * Пользователь просил именно так: логирование каждого действия — вдруг
+     * оно само создаёт зависания, поэтому без открытой панели логов не пишем
+     * вообще ничего (ни буфера, ни Logcat). Исключение — уровень CRASH: краш
+     * обязан попадать в prefs для показа при следующем запуске, он редкий
+     * и на производительность не влияет.
+     */
+    @Volatile
+    private var consoleOpen = false
+
+    /** Включает/выключает сбор записей (вызывается панелью логов). */
+    fun setConsoleOpen(open: Boolean) {
+        if (consoleOpen == open) return
+        if (open) {
+            consoleOpen = true
+            log(
+                Level.INFO, SELF_TAG,
+                "Журналирование включено: окно логов открыто (до этого записи не собирались)"
+            )
+        } else {
+            consoleOpen = false
+        }
+    }
+
+    /** Открыто ли окно логов (влияет на дорогие детали вроде стека источника). */
+    fun isConsoleOpen(): Boolean = consoleOpen
+
     enum class Level(val priority: Int, val label: String) {
         DEBUG(Log.DEBUG, "DEBUG"),
         INFO(Log.INFO, "INFO"),
@@ -78,7 +107,11 @@ object AppLogger {
 
     // ── Основные методы ───────────────────────────────────────────────────────
 
-    /** Универсальная запись в журнал (и в Logcat — для adb bugreport). */
+    /** Универсальная запись в журнал (и в Logcat — для adb bugreport).
+     *
+     *  Гейт: пока окно логов закрыто, метод сразу выходит — ни строки в буфер,
+     *  ни Logcat. Так ведение детального журнала не создаёт никаких затрат,
+     *  пока пользователь его не открыл. */
     fun log(
         level: Level,
         tag: String,
@@ -86,6 +119,7 @@ object AppLogger {
         throwable: Throwable? = null,
         durationMs: Long? = null,
     ) {
+        if (!consoleOpen && level != Level.CRASH) return
         val entry = LogEntry(
             id = idGen.incrementAndGet(),
             time = System.currentTimeMillis(),
@@ -144,16 +178,25 @@ object AppLogger {
     /**
      * Таймер операции. Создание начинает отсчёт, [Timer.finish] пишет в журнал
      * уровень TIME с длительностью. Незавершённые таймеры безвредны.
+     *
+     * В запись подставляется ИСТОЧНИК замера — метод, из которого таймер
+     * создали («от какого метода взяты миллисекунды»). Стек ходим только при
+     * открытом окне логов: когда окно закрыто, гейт и так всё глушит, а
+     * дешёвый таймер остаётся без затрат.
      */
     class Timer internal constructor(private val name: String) {
         internal val startedAt = android.os.SystemClock.elapsedRealtime()
         internal var finished = false
+        /** Метод-источник (Class.method) — заполняется только при открытом окне. */
+        internal val origin: String = if (consoleOpen) captureOrigin() else ""
 
         fun finish(tag: String, detail: String? = null) {
             if (finished) return
             finished = true
             val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
-            val message = if (detail.isNullOrBlank()) name else "$name — $detail"
+            val base = if (detail.isNullOrBlank()) name else "$name — $detail"
+            // Пользователь просил: в замерах видно, откуда взяты миллисекунды.
+            val message = if (origin.isBlank()) base else "$base (источник замера: $origin)"
             log(Level.TIMING, tag, message, durationMs = elapsed)
         }
 
@@ -161,6 +204,14 @@ object AppLogger {
             finished = true
         }
     }
+
+    /** Имя метода, создавшего таймер: первый кадр стека вне AppLogger. */
+    private fun captureOrigin(): String = runCatching {
+        Throwable().stackTrace
+            .firstOrNull { !it.className.startsWith("com.musicplayer.data.log") }
+            ?.let { "${it.className.substringAfterLast('.')}.${it.methodName}" }
+            ?: "неизвестный метод"
+    }.getOrDefault("")
 
     fun beginTimer(name: String): Timer = Timer(name)
 
@@ -178,14 +229,20 @@ object AppLogger {
      * Действие приложения/пользователя с замером: пишет уровень INFO и всегда
      * прикладывает длительность в мс — «сколько приложение делало то, что делало».
      * В отличие от [measure] не раскладывает запись в отдельный уровень TIME, а
-     * остаётся в общем потоке событий.
+     * остаётся в общем потоке событий. Как и в таймерах, в запись вшивается
+     * метод-источник замера (виден при открытом окне логов).
+     *
+     * НЕ inline: обращается к приватным членам гейта (consoleOpen/captureOrigin),
+     * а публичная inline-функция не имеет права трогать непубличное.
      */
-    inline fun <T> action(tag: String, name: String, block: () -> T): T {
+    fun <T> action(tag: String, name: String, block: () -> T): T {
         val startedAt = android.os.SystemClock.elapsedRealtime()
         try {
             return block()
         } finally {
-            log(Level.INFO, tag, name, durationMs = android.os.SystemClock.elapsedRealtime() - startedAt)
+            val origin = if (consoleOpen) captureOrigin() else ""
+            val message = if (origin.isBlank()) name else "$name (источник: $origin)"
+            log(Level.INFO, tag, message, durationMs = android.os.SystemClock.elapsedRealtime() - startedAt)
         }
     }
 

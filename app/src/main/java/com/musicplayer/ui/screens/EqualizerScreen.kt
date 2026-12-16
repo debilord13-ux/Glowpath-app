@@ -119,7 +119,7 @@ fun EqualizerScreen(
         viewModel.setAudioBalance(v)
     }
     val onOutputSelect: (String) -> Unit = { key ->
-        AppLogger.event("Эквалайзер", "Вывод звука: $key")
+        // Лог пишет сам MusicViewModel.setAudioOutput — здесь не дублируем.
         viewModel.setAudioOutput(key)
     }
     val onSpatialToggle: (Boolean) -> Unit = { value ->
@@ -345,10 +345,10 @@ private fun EqualizerUnifiedBody(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // Режим вывода: только СТЕРЕО — варианты «Динамик»/«Трубка» убраны
+            // по просьбе пользователя (они и так не меняли реальный аудиотракт).
             val outputs = listOf(
-                Triple("STEREO",   Icons.Rounded.Headphones,  "Стерео"),
-                Triple("SPEAKER",  Icons.Rounded.VolumeUp,    "Динамик"),
-                Triple("EARPIECE", Icons.Rounded.Hearing,     "Трубка"),
+                Triple("STEREO", Icons.Rounded.Headphones, "Стерео"),
             )
             outputs.forEach { (key, icon, label) ->
                 val sel = audioOutput == key
@@ -795,7 +795,7 @@ fun EqualizerSheetContent(
                 audioOutput = audioOutput,
                 spatialAudio = spatialAudio,
                 onOutputSelect = { key ->
-                    AppLogger.event("Эквалайзер", "Вывод звука: $key")
+                    // Лог пишет сам MusicViewModel.setAudioOutput — здесь не дублируем.
                     viewModel.setAudioOutput(key)
                 },
                 onSpatialToggle = { viewModel.setSpatialAudio(it) },

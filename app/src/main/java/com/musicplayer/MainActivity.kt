@@ -73,7 +73,6 @@ import com.musicplayer.data.PreferencesManager
 import com.musicplayer.data.RepeatMode
 import com.musicplayer.data.Song
 import com.musicplayer.data.log.AppLogger
-import com.musicplayer.data.log.JankMonitor
 import com.musicplayer.ui.components.AnimatedPlaybackControls
 import com.musicplayer.ui.components.AppBottomNavBar
 import com.musicplayer.ui.components.AutoScrollingText
@@ -185,15 +184,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Монитор микро-зависаний: кадры дольше ~32 мс попадают в журнал
-                // (фильтр «Замеры» в панели логов) с длительностью в мс.
-                LaunchedEffect(Unit) {
-                    JankMonitor.start()
-                }
-
                 // Панель логов (отладка): живёт поверх всего UI приложения,
                 // но не поверх системы. Открывается 5 тапами по логотипу
-                // на экране «О приложении».
+                // на экране «О приложении». Вместе с окном включается и
+                // журналирование, и монитор микро-зависаний (JankMonitor) —
+                // без открытой менюшки логи не собираются ВООБЩЕ.
                 DebugLogOverlayHost()
             }
         }
