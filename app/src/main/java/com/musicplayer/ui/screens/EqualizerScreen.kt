@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.musicplayer.data.log.AppLogger
@@ -890,14 +891,14 @@ fun EqualizerSheetContent(
         EqSpectrumVisualizer(gains = animatedGains, enabled = enabled)
         Spacer(Modifier.height(8.dp))
 
-        EqBandSliders(gains, enabled) { idx, v ->
+        EqBandSliders(gains = gains, enabled = enabled, onGainChange = { idx, v ->
             gains = gains.toMutableList().also { it[idx] = v }
             viewModel.updateEqGains(gains)
             if (selectedPreset != EQ_PRESETS.last()) {
                 selectedPreset = EQ_PRESETS.last()
                 viewModel.setEqPresetName(EQ_PRESETS.last().name)
             }
-        }
+        })
         Spacer(Modifier.height(12.dp))
 
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
