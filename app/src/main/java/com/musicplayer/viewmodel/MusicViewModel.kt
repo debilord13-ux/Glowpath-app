@@ -32,7 +32,6 @@ import com.musicplayer.data.lyrics.LyricsState
 import com.musicplayer.data.log.AppLogger
 import com.musicplayer.data.lyrics.SyncedLine
 import com.musicplayer.data.player.DualPlayerEngine
-import com.musicplayer.data.player.TrackPreloader
 import com.musicplayer.data.player.TransitionController
 import com.musicplayer.data.stats.PlaybackStatsRepository
 import com.musicplayer.repository.MusicRepository
@@ -283,6 +282,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      */
     private var pendingEqualizer: android.media.audiofx.Equalizer? = null
     private var pendingVirtualizer: android.media.audiofx.Virtualizer? = null
+    /** Pre-Amp живёт в аудиоцепи (LoudnessEnhancer), а не множителем громкости:
+     * MediaPlayer.setVolume выше 1.0 не бывает, и положительный preamp раньше
+     * просто «съедал» ползунок громкости (100% и 50% звучали одинаково). */
+    private var androidLoudness: android.media.audiofx.LoudnessEnhancer? = null
+    private var pendingLoudness: android.media.audiofx.LoudnessEnhancer? = null
     private var pendingEqSessionId: Int = -1
 
     fun updateEqGains(gains: List<Float>) {
@@ -327,6 +331,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
         _preampGain.value = gain.coerceIn(-12f, 12f)
         prefs.savePreAmpGain(_preampGain.value)
+        applyPreampToPlayer()
         applyVolumeWithBalance()
     }
 
@@ -337,6 +342,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         _audioBalance.value = balance.coerceIn(-1f, 1f)
         prefs.saveAudioBalance(_audioBalance.value)
         applyVolumeWithBalance()
+    }
+
+    /** Применяет текущий preamp к активному и «готовящемуся» LoudnessEnhancer'ам. */
+    private fun applyPreampToPlayer() {
+        val gainMb = (_preampGain.value * 100f).toInt()
+        listOfNotNull(androidLoudness, pendingLoudness).forEach { enhancer ->
+            try { enhancer.setTargetGain(gainMb) } catch (_: Exception) {}
+        }
     }
 
     /** Apply current volume + preamp + balance to the player. */
@@ -383,8 +396,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private fun releasePendingEffects() {
         try { pendingEqualizer?.release() } catch (_: Exception) {}
         try { pendingVirtualizer?.release() } catch (_: Exception) {}
+        try { pendingLoudness?.release() } catch (_: Exception) {}
         pendingEqualizer = null
         pendingVirtualizer = null
+        pendingLoudness = null
         pendingEqSessionId = -1
     }
 
@@ -400,7 +415,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             try { pendingVirtualizer?.enabled = _spatialAudio.value } catch (_: Exception) {}
             return
         }
-        AppLogger.d("Эффекты", "Готовлю EQ/Virtualizer заранее под сессию $sessionId")
+        AppLogger.d("Эффекты", "Готовлю EQ/Virtualizer/Pre-Amp заранее под сессию $sessionId")
         releasePendingEffects()
         try {
             pendingEqualizer = android.media.audiofx.Equalizer(0, sessionId).apply {
@@ -417,6 +432,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         } catch (_: Exception) {
             pendingVirtualizer = null
         }
+        // Pre-Amp (LoudnessEnhancer) работает всегда: как и раньше, усиление
+        // применяется независимо от того, включены ли полосы эквалайзера.
+        try {
+            pendingLoudness = android.media.audiofx.LoudnessEnhancer(sessionId).apply {
+                setTargetGain((_preampGain.value * 100f).toInt())
+                enabled = true
+            }
+        } catch (_: Exception) {
+            pendingLoudness = null
+        }
         pendingEqSessionId = sessionId
     }
 
@@ -430,14 +455,18 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         AppLogger.d("Эффекты", "Кроссфейд завершён: подмена пары эффектов в тихой точке")
         try { androidEqualizer?.release() } catch (_: Exception) {}
         try { androidVirtualizer?.release() } catch (_: Exception) {}
+        try { androidLoudness?.release() } catch (_: Exception) {}
         androidEqualizer = pendingEqualizer
         androidVirtualizer = pendingVirtualizer
+        androidLoudness = pendingLoudness
         eqSessionId = pendingEqSessionId
         pendingEqualizer = null
         pendingVirtualizer = null
+        pendingLoudness = null
         pendingEqSessionId = -1
         // Переприменяем настройки: пока шёл кроссфейд, пользователь мог менять EQ.
         applyEqToPlayer()
+        applyPreampToPlayer()
         try { androidEqualizer?.enabled = _eqEnabled.value } catch (_: Exception) {}
         try { androidVirtualizer?.enabled = _spatialAudio.value } catch (_: Exception) {}
     }
@@ -457,8 +486,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         releasePendingEffects()
         androidEqualizer?.release()
         androidVirtualizer?.release()
+        androidLoudness?.release()
         androidEqualizer = null
         androidVirtualizer = null
+        androidLoudness = null
 
         try {
             androidEqualizer = android.media.audiofx.Equalizer(0, sessionId).apply {
@@ -470,6 +501,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         try {
             androidVirtualizer = android.media.audiofx.Virtualizer(0, sessionId).apply {
                 enabled = _spatialAudio.value
+            }
+        } catch (_: Exception) {}
+
+        try {
+            androidLoudness = android.media.audiofx.LoudnessEnhancer(sessionId).apply {
+                setTargetGain((_preampGain.value * 100f).toInt())
+                enabled = true
             }
         } catch (_: Exception) {}
 
@@ -1444,7 +1482,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * на главном потоке блокировал UI на 50–500 мс на каждом переключении — это и
      * был «мини-фриз» между песнями. Все обновления состояния происходят в onPrepared.
      */
-    private fun beginPlayback(song: Song, gen: Int, animateIn: Boolean, fadeMs: Long = manualSwitchFadeMs()) {
+    private fun beginPlayback(song: Song, gen: Int, animateIn: Boolean, fadeMs: Long = manualSwitchFadeMs(), startPositionMs: Long = 0L) {
         val player = MediaPlayer()
         val prepareTimer = AppLogger.beginTimer("Подготовка трека")
         try {
@@ -1454,11 +1492,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build()
             )
-            // Трек, докопированный TrackPreloader'ом в файловый кэш, играем оттуда —
-            // подготовка по локальному файлу занимает миллисекунды, а по content://
-            // может тянуться секунды.
-            val playUri = TrackPreloader.readyCachedFile(getApplication(), song.uri) ?: song.uri
-            player.setDataSource(getApplication(), playUri)
+            // Играем напрямую по исходному URI. Кусочное копирование в файловый кэш
+            // (TrackPreloader) убрано: на слух оно меняло звучание трека на части
+            // устройств, а выгода в скорости подготовки перекрывалась артефактами.
+            player.setDataSource(getApplication(), song.uri)
         } catch (e: Exception) {
             AppLogger.e("Воспроизведение", "Не удалось открыть источник «${song.title}»", e)
             prepareTimer.cancel()
@@ -1487,6 +1524,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     prepared.setVolume(0f, 0f)
                 }
                 prepared.start()
+                // Восстановление после «мёртвого» плеера: продолжаем с той же позиции.
+                if (startPositionMs > 0L) {
+                    try { prepared.seekTo(startPositionMs.toInt()) } catch (_: Exception) {}
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && _playbackSpeed.value != 1f) {
                     try {
                         prepared.playbackParams = PlaybackParams().apply { speed = _playbackSpeed.value }
@@ -1572,14 +1613,20 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Пользовательская громкость (после preamp и баланса) — база для затухания старого плеера. */
+    /** Пользовательская громкость (после кривой и баланса) — база для фейдов и duck.
+     *
+     *  Слайдер линейный, а слух — нет: линейная шкала амплитуды давала почти
+     *  неслышимую разницу между 100% и 50% (всего −6 дБ). Кубическая кривая
+     *  делает «50%» реальной половиной громкости на слух (−18 дБ).
+     *  Preamp здесь НЕ множится: усиление живёт в аудиоцепи (LoudnessEnhancer),
+     *  а множитель выше 1.0 MediaPlayer'у недоступен — раньше из-за клампа
+     *  весь диапазон 25–100% звучал одинаково. */
     private fun currentUserVolumePair(): Pair<Float, Float> {
-        val vol = _volume.value
-        val preampFactor = Math.pow(10.0, _preampGain.value / 20.0).toFloat().coerceIn(0f, 4f)
-        val effective = (vol * preampFactor).coerceIn(0f, 1f)
+        val v = _volume.value.coerceIn(0f, 1f)
+        val amplitude = v * v * v
         val balance = _audioBalance.value
-        val left = if (balance > 0) effective * (1f - balance) else effective
-        val right = if (balance < 0) effective * (1f + balance) else effective
+        val left = if (balance > 0) amplitude * (1f - balance) else amplitude
+        val right = if (balance < 0) amplitude * (1f + balance) else amplitude
         return left to right
     }
 
@@ -1601,14 +1648,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
         val nextSong = peekNextSong(currentSong) ?: return
 
-        // Заранее докачиваем следующий трек в файловый кэш: подготовка MediaPlayer
-        // напрямую по content:// может занимать секунды — это и есть «мини-зависание»
-        // в момент перехода. Кэш ограничен, копирование идёт в фоне кусками.
-        TrackPreloader.request(getApplication(), nextSong)
-
         if (settings.durationMs <= 0) {
             // «Встык»: анимации нет — смена произойдёт по факту окончания трека
-            // (onSongComplete → playNext), кэш следующего трека уже прогрет выше.
+            // (onSongComplete → playNext).
             // Отдельное расписание не строим, чтобы не гонять его с onCompletion.
             transitionCtrl.cancelPendingTransition()
             return
@@ -1862,11 +1904,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Внутренняя пауза без тоггла. [abandonFocus] — отдавать ли фокус системе. */
     private fun pausePlaybackInternal(abandonFocus: Boolean) {
-        val player = mediaPlayer ?: return
+        val player = mediaPlayer
         AppLogger.d("Воспроизведение", "Пауза (abandonFocus=$abandonFocus)")
         flushStatsIfNeeded()
         dualEngine.pause()
-        try { if (player.isPlaying) player.pause() } catch (_: Exception) {}
+        if (player != null) {
+            try { if (player.isPlaying) player.pause() } catch (_: Exception) {}
+        }
+        // ВАЖНО: даже если mediaPlayer == null (гонка перехода/ошибка), состояние
+        // «играет» обязано сброситься — иначе шторка оставалась с кнопкой «пауза»,
+        // первое нажатие «плей» ничего не делало, и лишь второе запускало трек.
         _isPlaying.value = false
         stopProgressTracking()
         pushNotificationState(forceMetadata = true)
@@ -1876,7 +1923,24 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Внутренний старт/возобновление без тоггла. */
     private fun resumePlaybackInternal() {
-        val player = mediaPlayer ?: return
+        val player = mediaPlayer
+        // Проверка «живости»: обращение к освобождённому плееру кидает исключение.
+        // Если плеер мёртв/отсутствует — пересоздаём воспроизведение текущего трека
+        // с сохранением позиции. Это лечит и «испорченный» звук после сбоев
+        // аудиоцепи: новый плеер поднимается с чистой цепочкой эффектов.
+        if (player == null || !runCatching { player.isPlaying }.isSuccess) {
+            val song = _currentSong.value
+            if (song == null) {
+                AppLogger.w("Воспроизведение", "Возобновление невозможно: трек не выбран")
+                return
+            }
+            val resumeAtMs = _currentPosition.value
+            AppLogger.w("Воспроизведение", "Плеер мёртв/отсутствует — перезапускаю «${song.title}» с ${resumeAtMs / 1000} с")
+            playbackGeneration += 1
+            stopPlayback()
+            beginPlayback(song, playbackGeneration, animateIn = false, startPositionMs = resumeAtMs)
+            return
+        }
         AppLogger.d("Воспроизведение", "Возобновление воспроизведения")
         requestAudioFocusIfNeeded()
         dualEngine.resume()
@@ -1965,6 +2029,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun setVolume(volume: Float) {
         _volume.value = volume
         prefs.saveVolume(volume)
+        AppLogger.debugThrottled("volume", 400L, "Громкость") {
+            "Громкость: ${(volume * 100).toInt()}%"
+        }
         applyVolumeWithBalance()
     }
 
@@ -2040,6 +2107,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     val result = lyricsRepository.getLyrics(song)
                     if (result != null && result.isValid()) {
                         _prefetchedLyricIds.value = _prefetchedLyricIds.value + song.id
+                        // Текст нашёлся в фоне для ТЕКУЩЕГО трека — показываем его
+                        // сразу, без перезахода в карточку песни. Раньше он
+                        // «подхватывался» только повторным открытием экрана.
+                        if (_currentSong.value?.id == song.id &&
+                            _lyricsState.value !is LyricsState.Found
+                        ) {
+                            _lyricsState.value = LyricsState.Found(result)
+                            AppLogger.d("Тексты", "Текст текущего трека появился из фоновой загрузки")
+                        }
                     }
                 } catch (_: Exception) {}
                 // Задержка между запросами — уважаем rate limit API
@@ -2301,6 +2377,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun playPrevious() {
         AppLogger.event("Воспроизведение", "Предыдущий трек")
+        // Самый ПЕРВЫЙ трек за запуск приложения: истории ещё нет — «Назад»
+        // просто перематывает трек в начало, даже если прошла всего секунда.
+        // Никаких перескоков на соседние треки (раньше уводило «вперёд»).
+        if (previousTrackHistory.isEmpty() && redoTrackHistory.isEmpty()) {
+            seekTo(0L)
+            return
+        }
         // Keep the familiar player behaviour: pressing Previous near the start goes back
         // through listening history; while a track is already playing, restart it first.
         if (_currentPosition.value > 3000L) {

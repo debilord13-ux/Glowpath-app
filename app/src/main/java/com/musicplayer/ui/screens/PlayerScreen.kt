@@ -1087,7 +1087,11 @@ fun TrackSettingsOverlay(
             dragHandle = { BottomSheetDefaults.DragHandle(color = MaterialTheme.colorScheme.outlineVariant) },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
-            EqualizerSheetContent(viewModel = viewModel, onDismiss = { showEqualizerSheet = false })
+            EqualizerSheetContent(
+                viewModel = viewModel,
+                compact = settings.compactEqualizer,
+                onDismiss = { showEqualizerSheet = false }
+            )
         }
     }
 }

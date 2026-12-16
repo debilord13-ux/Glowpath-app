@@ -17,8 +17,8 @@ import kotlinx.coroutines.launch
  * Планирует кроссфейд: ждёт точку (duration - fadeMs) и запускает DualPlayerEngine.
  *
  * Автопереход — это НАЛОЖЕНИЕ двух плееров (кроссфейд) с длительностью ИЗ НАСТРОЕК
- * пользователя: главная фишка приложения. Для каждого перехода готовится свой плеер
- * по прогретому файловому кэшу (TrackPreloader) — поэтому анимация работает без лагов.
+ * пользователя: главная фишка приложения. Следующий плеер готовится заранее
+ * (prepareAsync), поэтому анимация работает без лагов.
  *
  * Длительность из настроек применяется как есть. Если до конца трека меньше,
  * чем выбранный фейд — фейд ужимается, а не отменяется. Раньше короткие
@@ -88,7 +88,7 @@ class TransitionController(private val engine: DualPlayerEngine) {
 
                 if (!prebuffered && pos >= prebufferPoint) {
                     AppLogger.d("Переход", "Предбуферизация следующего трека запущена")
-                    engine.prepareNextAwaitCache(nextSong.uri)
+                    engine.prepareNext(nextSong.uri)
                     prebuffered = true
                 }
 
@@ -102,7 +102,7 @@ class TransitionController(private val engine: DualPlayerEngine) {
                                 return@launch
                             }
                         } else {
-                            engine.prepareNextAwaitCache(nextSong.uri)
+                            engine.prepareNext(nextSong.uri)
                             val ready = engine.waitUntilNextPrepared(4_000L)
                             if (!ready) {
                                 AppLogger.w("Переход", "Следующий трек не подготовился вовремя — переход отменён")

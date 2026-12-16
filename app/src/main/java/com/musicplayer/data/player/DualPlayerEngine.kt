@@ -181,11 +181,10 @@ class DualPlayerEngine(private val context: Context) {
                 releaseQuiet(mp)
                 true
             }
-            // Если трек уже докопирован TrackPreloader'ом в файловый кэш — готовимся
-            // по локальному файлу: prepareAsync по content:// может занять секунды,
-            // что и было причиной «мини-зависания» в момент перехода.
-            val preparedUri = TrackPreloader.readyCachedFile(context, uri) ?: uri
-            player.setDataSource(context, preparedUri)
+            // Играем напрямую по исходному URI: кусочное копирование в файловый кэш
+            // убрано — оно меняло звучание трека на части устройств, а prepareAsync
+            // по content:// на современных накопителях укладывается в сотни мс.
+            player.setDataSource(context, uri)
             playerB = player
             player.prepareAsync()
         } catch (e: Exception) {
@@ -194,17 +193,6 @@ class DualPlayerEngine(private val context: Context) {
             nextPrepared = false
             playerB = null
         }
-    }
-
-    /**
-     * prepareNext с коротким ожиданием файлового кэша TrackPreloader'а.
-     * Если копирование ещё идёт — даём ему до [awaitCacheMs] докопировать:
-     * подготовка по локальному файлу мгновенна, а по content:// на медленных
-     * накопителях старт следующего трека может «провиснуть» на секунду.
-     */
-    suspend fun prepareNextAwaitCache(uri: Uri, awaitCacheMs: Long = 1_200L) {
-        val resolved = TrackPreloader.readyOrAwait(context, uri, awaitCacheMs) ?: uri
-        prepareNext(resolved)
     }
 
     suspend fun waitUntilNextPrepared(timeoutMs: Long = 2_000L): Boolean {

@@ -51,6 +51,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -113,8 +114,11 @@ fun DebugLogOverlayHost() {
     if (!DebugOverlayController.visible) return
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val density = LocalDensity.current
-        val maxX = maxWidth
-        val maxY = maxHeight
+        // Габариты экрана читаем через State: жест перетаскивания живёт дольше
+        // кадра, а замыкание в pointerInput держит лямбды с ПЕРВОЙ композиции —
+        // поворот/смена размеров не должна оставлять им протухшие пределы.
+        val currentMaxX by rememberUpdatedState(maxWidth)
+        val currentMaxY by rememberUpdatedState(maxHeight)
 
         // Размеры и позиция окна в dp/px; «0» / «-1» = ещё не задано → значения по умолчанию.
         var widthDp by rememberSaveable { mutableFloatStateOf(0f) }
@@ -122,39 +126,38 @@ fun DebugLogOverlayHost() {
         var offsetX by rememberSaveable { mutableIntStateOf(-1) }
         var offsetY by rememberSaveable { mutableIntStateOf(-1) }
 
-        val defaultWidth = (maxX * 0.86f).coerceIn(LogWindowMinWidth, 380.dp)
-        val defaultHeight = (maxY * 0.55f).coerceIn(LogWindowMinHeight, 440.dp)
-        val width = (if (widthDp > 0f) widthDp.dp else defaultWidth)
-            .coerceIn(LogWindowMinWidth, maxX)
-        val height = (if (heightDp > 0f) heightDp.dp else defaultHeight)
-            .coerceIn(LogWindowMinHeight, maxY)
+        // Все функции ниже читают СОСТОЯНИЕ (widthDp/offsetX/...), а не локальные
+        // значения композиции: колбэки жестов вызваны между кадрами, и чтение
+        // состояния даёт им актуальные координаты. Раньше замыкание на «x» из
+        // первой композиции пружиной возвращало окно назад при каждом движении.
+        fun resolveWidth(): Dp =
+            (if (widthDp > 0f) widthDp.dp else (currentMaxX * 0.86f).coerceIn(LogWindowMinWidth, 380.dp))
+                .coerceIn(LogWindowMinWidth, currentMaxX)
+
+        fun resolveHeight(): Dp =
+            (if (heightDp > 0f) heightDp.dp else (currentMaxY * 0.55f).coerceIn(LogWindowMinHeight, 440.dp))
+                .coerceIn(LogWindowMinHeight, currentMaxY)
 
         fun clampX(x: Int, w: Dp): Int {
-            val limit = with(density) { (maxX - w).toPx() }.roundToInt().coerceAtLeast(0)
+            val limit = with(density) { (currentMaxX - w).toPx() }.roundToInt().coerceAtLeast(0)
             return x.coerceIn(0, limit)
         }
+
         fun clampY(y: Int, h: Dp): Int {
-            val limit = with(density) { (maxY - h).toPx() }.roundToInt().coerceAtLeast(0)
+            val limit = with(density) { (currentMaxY - h).toPx() }.roundToInt().coerceAtLeast(0)
             return y.coerceIn(0, limit)
         }
 
-        val x = if (offsetX < 0) {
-            clampX(with(density) { ((maxX - width) / 2).toPx() }.roundToInt(), width)
-        } else {
-            clampX(offsetX, width)
-        }
-        val y = if (offsetY < 0) {
-            clampY(with(density) { (maxY * 0.12f).toPx() }.roundToInt(), height)
-        } else {
-            clampY(offsetY, height)
-        }
-        // После поворота экрана/изменения размеров окно остаётся в пределах экрана.
-        LaunchedEffect(maxX, maxY, width, height) {
-            offsetX = x
-            offsetY = y
-            widthDp = width.value
-            heightDp = height.value
-        }
+        fun defaultX(w: Dp): Int =
+            clampX(with(density) { ((currentMaxX - w) / 2).toPx() }.roundToInt(), w)
+
+        fun defaultY(h: Dp): Int =
+            clampY(with(density) { (currentMaxY * 0.12f).toPx() }.roundToInt(), h)
+
+        val width = resolveWidth()
+        val height = resolveHeight()
+        val x = if (offsetX < 0) defaultX(width) else clampX(offsetX, width)
+        val y = if (offsetY < 0) defaultY(height) else clampY(offsetY, height)
 
         Surface(
             modifier = Modifier
@@ -167,18 +170,26 @@ fun DebugLogOverlayHost() {
         ) {
             DebugLogPanel(
                 onDrag = { dx, dy ->
-                    offsetX = clampX(x + dx.roundToInt(), width)
-                    offsetY = clampY(y + dy.roundToInt(), height)
+                    val w = resolveWidth()
+                    val h = resolveHeight()
+                    val fromX = if (offsetX >= 0) offsetX else defaultX(w)
+                    val fromY = if (offsetY >= 0) offsetY else defaultY(h)
+                    offsetX = clampX(fromX + dx.roundToInt(), w)
+                    offsetY = clampY(fromY + dy.roundToInt(), h)
                 },
                 onResize = { dx, dy ->
-                    val newWidth = (width + with(density) { dx.toDp() })
-                        .coerceIn(LogWindowMinWidth, maxX)
-                    val newHeight = (height + with(density) { dy.toDp() })
-                        .coerceIn(LogWindowMinHeight, maxY)
+                    val w = resolveWidth()
+                    val h = resolveHeight()
+                    val fromX = if (offsetX >= 0) offsetX else defaultX(w)
+                    val fromY = if (offsetY >= 0) offsetY else defaultY(h)
+                    val newWidth = (w + with(density) { dx.toDp() })
+                        .coerceIn(LogWindowMinWidth, currentMaxX)
+                    val newHeight = (h + with(density) { dy.toDp() })
+                        .coerceIn(LogWindowMinHeight, currentMaxY)
                     widthDp = newWidth.value
                     heightDp = newHeight.value
-                    offsetX = clampX(x, newWidth)
-                    offsetY = clampY(y, newHeight)
+                    offsetX = clampX(fromX, newWidth)
+                    offsetY = clampY(fromY, newHeight)
                 },
             )
         }

@@ -127,7 +127,6 @@ fun SettingsScreen(
     onTransitionsClick: () -> Unit = {},
     onAnimationsClick: () -> Unit = {},
     onStatsClick: () -> Unit = {},
-    onEqualizerClick: () -> Unit = {},
     onTopBarClick: () -> Unit = {},
     onFontClick: () -> Unit = {},
     onAboutClick: () -> Unit = {}
@@ -229,7 +228,6 @@ fun SettingsScreen(
                     onTopBar = onTopBarClick,
                     onAnimations = onAnimationsClick,
                     onTransitions = onTransitionsClick,
-                    onEqualizer = onEqualizerClick,
                     onStats = onStatsClick,
                     onAbout = openAbout,
                     onSort = { showSortSheet = true },
@@ -344,14 +342,6 @@ fun SettingsScreen(
                 SettingsSortItem(
                     sortOrder = settings.sortOrder,
                     onClick = { showSortSheet = true }
-                )
-                SettingsGroupDivider()
-                SettingsNavigationItem(
-                    icon = Icons.Rounded.GraphicEq,
-                    iconBg = MaterialTheme.colorScheme.tertiary,
-                    title = "Эквалайзер",
-                    subtitle = "Пресеты и настройка звучания",
-                    onClick = onEqualizerClick
                 )
             }
 
@@ -612,7 +602,6 @@ private fun SettingsSearchResults(
     onTopBar: () -> Unit,
     onAnimations: () -> Unit,
     onTransitions: () -> Unit,
-    onEqualizer: () -> Unit,
     onStats: () -> Unit,
     onAbout: () -> Unit,
     onSort: () -> Unit,
@@ -627,8 +616,7 @@ private fun SettingsSearchResults(
         Triple("Верхняя панель", "Стиль, фон и поведение шапки", Icons.Rounded.Tune) to onTopBar,
         Triple("Анимации", "Плавность и поведение элементов", Icons.Rounded.AutoAwesome) to onAnimations,
         Triple("Переходы", "Кроссфейд и смена треков", Icons.Rounded.SwapHoriz) to onTransitions,
-        Triple("Эквалайзер", "Пресеты и настройка звучания", Icons.Rounded.GraphicEq) to onEqualizer,
-        Triple("Компактный эквалайзер", "Экспериментальный интерфейс без прокрутки", Icons.Rounded.UnfoldLess) to onCompactEqualizer,
+        Triple("Компактный эквалайзер", "Экспериментальный интерфейс без прокрутки — открывается из карточки песни", Icons.Rounded.UnfoldLess) to onCompactEqualizer,
         Triple("Сортировка", "Название, исполнитель, альбом, длительность и дата добавления", Icons.Rounded.Sort) to onSort,
         Triple("Волнистый ползунок", "Анимированный seek bar в плеере", Icons.Rounded.ShowChart) to onWavySeekBar,
         Triple("Кнопки в цвет трека", "Раскраска кнопок плеера под обложку", Icons.Rounded.Colorize) to onColoredButtons,

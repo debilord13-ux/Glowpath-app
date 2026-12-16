@@ -73,6 +73,7 @@ import com.musicplayer.data.PreferencesManager
 import com.musicplayer.data.RepeatMode
 import com.musicplayer.data.Song
 import com.musicplayer.data.log.AppLogger
+import com.musicplayer.data.log.JankMonitor
 import com.musicplayer.ui.components.AnimatedPlaybackControls
 import com.musicplayer.ui.components.AppBottomNavBar
 import com.musicplayer.ui.components.AutoScrollingText
@@ -182,6 +183,12 @@ class MainActivity : ComponentActivity() {
                             }
                         )
                     }
+                }
+
+                // Монитор микро-зависаний: кадры дольше ~32 мс попадают в журнал
+                // (фильтр «Замеры» в панели логов) с длительностью в мс.
+                LaunchedEffect(Unit) {
+                    JankMonitor.start()
                 }
 
                 // Панель логов (отладка): живёт поверх всего UI приложения,
@@ -555,7 +562,6 @@ fun MusicPlayerApp(
                     onTransitionsClick = { navController.navigate("transitions") },
                     onAnimationsClick  = { navController.navigate("animations") },
                     onStatsClick       = { navController.navigate("stats") },
-                    onEqualizerClick   = { navController.navigate("equalizer") },
                     onTopBarClick      = { navController.navigate("topbar_settings") },
                     onFontClick        = { navController.navigate("font_settings") },
                     onAboutClick       = { navController.navigate("about") }

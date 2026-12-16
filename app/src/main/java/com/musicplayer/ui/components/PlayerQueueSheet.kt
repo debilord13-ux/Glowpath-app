@@ -510,7 +510,21 @@ fun PlayerQueueHost(
                         panelMode = panelMode,
                         onPanelModeChange = { panelMode = it },
                         sleepTimerPanel = { SleepTimerPanel(viewModel, isPlaying, vivid) },
-                        onExpand = { scope.launch { sheetState.bottomSheetState.expand() } },
+                        // Тап по шапке — ПЕРЕКЛЮЧАТЕЛЬ: раскрытую шторку сворачивает,
+                        // свёрнутую — раскрывает. Тап по уже активной вкладке
+                        // «Очередь»/«Таймер» делает то же самое.
+                        onExpand = {
+                            scope.launch {
+                                val sheet = sheetState.bottomSheetState
+                                if (sheet.targetValue == SheetValue.Expanded ||
+                                    sheet.currentValue == SheetValue.Expanded
+                                ) {
+                                    sheet.partialExpand()
+                                } else {
+                                    sheet.expand()
+                                }
+                            }
+                        },
                         onTogglePlayback = { viewModel.togglePlayPause() },
                         onPlayAt = { index -> viewModel.playQueueItem(index) },
                         onRemoveAt = { index -> viewModel.removeQueueItem(index) },
@@ -898,6 +912,7 @@ private fun PlayerQueueSheetContent(
                 current = panelMode,
                 vivid = vivid,
                 onSelect = onPanelModeChange,
+                onActiveTabClick = onExpand,
                 modifier = Modifier.align(Alignment.Center),
             )
             AnimatedContent(
@@ -1258,6 +1273,7 @@ private fun QueuePanelModeSwitcher(
     current: PlayerQueuePanelMode,
     vivid: Color,
     onSelect: (PlayerQueuePanelMode) -> Unit,
+    onActiveTabClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1271,7 +1287,10 @@ private fun QueuePanelModeSwitcher(
             selected = current == PlayerQueuePanelMode.QUEUE,
             vivid = vivid,
             unselectedBg = colors.onSurface.copy(alpha = 0.06f),
-            onClick = { onSelect(PlayerQueuePanelMode.QUEUE) },
+            onClick = {
+                if (current == PlayerQueuePanelMode.QUEUE) onActiveTabClick()
+                else onSelect(PlayerQueuePanelMode.QUEUE)
+            },
         )
         QueuePanelModeTab(
             label = "Таймер",
@@ -1279,7 +1298,10 @@ private fun QueuePanelModeSwitcher(
             selected = current == PlayerQueuePanelMode.SLEEP_TIMER,
             vivid = vivid,
             unselectedBg = colors.onSurface.copy(alpha = 0.06f),
-            onClick = { onSelect(PlayerQueuePanelMode.SLEEP_TIMER) },
+            onClick = {
+                if (current == PlayerQueuePanelMode.SLEEP_TIMER) onActiveTabClick()
+                else onSelect(PlayerQueuePanelMode.SLEEP_TIMER)
+            },
         )
     }
 }
