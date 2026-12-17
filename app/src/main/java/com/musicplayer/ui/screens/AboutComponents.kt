@@ -53,7 +53,9 @@ internal fun AboutIdentity(horizontal: Boolean = false) {
                 debugTaps = 0
                 // Сначала открываем окно (оно же включает журналирование),
                 // и только потом пишем событие — иначе гейт его проглотил бы.
-                DebugOverlayController.show()
+                // Контекст нужен монитору кадров: он читает РЕАЛЬНУЮ герцовку
+                // дисплея (60/90/120 Гц), чтобы порог зависаний был как на телефоне.
+                DebugOverlayController.show(context)
                 AppLogger.event("Журнал", "Панель логов открыта (5 тапов по логотипу)")
             }
             debugTaps >= 3 -> Toast.makeText(

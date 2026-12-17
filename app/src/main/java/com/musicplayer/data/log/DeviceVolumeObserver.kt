@@ -3,7 +3,7 @@ package com.musicplayer.data.log
 import android.content.Context
 import android.media.AudioManager
 import android.os.Handler
-import android.os.Looper
+import android.os.HandlerThread
 
 /**
  * Наблюдатель громкости УСТРОЙСТВА (системный STREAM_MUSIC).
@@ -14,10 +14,13 @@ import android.os.Looper
  * фактическая громкость зависит именно от этого стрима.
  *
  * Как: каждые [POLL_MS] мс читаем AudioManager.getStreamVolume(STREAM_MUSIC)
- * и сравниваем с предыдущим значением. Наблюдатель работает ТОЛЬКО пока открыто
- * окно логов (его запускает/останавливает DebugLogOverlay) — без открытой панели
- * опроса и записей нет вообще, как и требует правило «логируем только при
- * открытом окне логов».
+ * и сравниваем с предыдущим значением. Опрос идёт на ОТДЕЛЬНОМ фоновом потоке
+ * (HandlerThread), а не на main: getStreamVolume/isStreamMute — это binder-вызовы,
+ * и когда окно логов открыто, они не должны подмешиваться в кадры UI — сам журнал
+ * ловит микрозависания, и опрос на main порождал бы лишние «зависания из ниоткуда».
+ * Наблюдатель работает ТОЛЬКО пока открыто окно логов (его запускает/останавливает
+ * DebugLogOverlay) — без открытой панели опроса и записей нет вообще, как и требует
+ * правило «логируем только при открытом окне логов».
  *
  * В каждой записи указан метод-источник (DeviceVolumeObserver.check) — «какой
  * код взял эти проценты/значения».
@@ -27,9 +30,14 @@ object DeviceVolumeObserver {
     /** Период опроса системной громкости. */
     private const val POLL_MS = 400L
 
-    private val handler by lazy { Handler(Looper.getMainLooper()) }
+    /** Фоновый поток опроса: binder-вызовы AudioManager не должны падать на main. */
+    private val handlerThread by lazy {
+        HandlerThread("DeviceVolumeObserver").apply { start() }
+    }
 
-    private var running = false
+    private val handler by lazy { Handler(handlerThread.looper) }
+
+    @Volatile private var running = false
     private var appContext: Context? = null
     private var lastIndex = -1
     private var lastMax = -1

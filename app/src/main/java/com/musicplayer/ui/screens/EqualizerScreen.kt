@@ -79,7 +79,7 @@ fun EqualizerScreen(
     LaunchedEffect(Unit) {
         AppLogger.ui(
             "Эквалайзер",
-            "10 полос частот, пресеты, вывод (только стерео), preamp, баланс, сброс/сохранение; 3D убран",
+            "10 полос частот, пресеты, preamp, баланс, сброс/сохранение; 3D и чип «Стерео» убраны — место отдано полосам",
             "EqualizerScreen"
         )
     }
@@ -87,7 +87,6 @@ fun EqualizerScreen(
     val savedGains by viewModel.eqGains.collectAsState()
     val savedEnabled by viewModel.eqEnabled.collectAsState()
     val savedPresetName by viewModel.eqPresetName.collectAsState()
-    val audioOutput by viewModel.audioOutput.collectAsState()
     val savedPreampGain by viewModel.preampGain.collectAsState()
     val savedAudioBalance by viewModel.audioBalance.collectAsState()
 
@@ -123,10 +122,6 @@ fun EqualizerScreen(
     val onBalanceChange: (Float) -> Unit = { v ->
         audioBalance = v
         viewModel.setAudioBalance(v)
-    }
-    val onOutputSelect: (String) -> Unit = { key ->
-        // Лог пишет сам MusicViewModel.setAudioOutput — здесь не дублируем.
-        viewModel.setAudioOutput(key)
     }
     val onReset: () -> Unit = {
         applyPreset(EQ_PRESETS[0])
@@ -205,8 +200,6 @@ fun EqualizerScreen(
                 audioBalance = audioBalance,
                 onPreampChange = onPreampChange,
                 onBalanceChange = onBalanceChange,
-                audioOutput = audioOutput,
-                onOutputSelect = onOutputSelect,
                 selectedPresetName = selectedPreset.name,
                 onApplyPreset = { preset -> applyPreset(preset) },
                 onReset = onReset,
@@ -215,7 +208,9 @@ fun EqualizerScreen(
             )
         } else {
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val bandHeight = (maxHeight * 0.34f).coerceIn(200.dp, 320.dp)
+            // Чип «Стерео» убран: его место отдано полосам частот (высота полос
+            // увеличена), ничего на экране не обрезается и не переносится.
+            val bandHeight = (maxHeight * 0.40f).coerceIn(200.dp, 360.dp)
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -232,8 +227,6 @@ fun EqualizerScreen(
                     audioBalance = audioBalance,
                     onPreampChange = onPreampChange,
                     onBalanceChange = onBalanceChange,
-                    audioOutput = audioOutput,
-                    onOutputSelect = onOutputSelect,
                     selectedPresetName = selectedPreset.name,
                     onApplyPreset = { preset -> applyPreset(preset) },
                     onReset = onReset,
@@ -252,7 +245,7 @@ fun EqualizerScreen(
  * шторке из карточки песни, и в компактном, и в обычном режимах.
  *
  * Порядок блоков (как в привычном интерфейсе): полосы частот → пресеты →
- * вывод звука (только стерео) → предусиление/баланс → сброс/сохранение → профиль.
+ * предусиление/баланс → сброс/сохранение → профиль.
  * Полосы — главный элемент: в компактном режиме (bandsFillHeight) они
  * растягиваются на ВСЁ свободное место через weight, поэтому пустот
  * посреди экрана нет ни на телефоне, ни на планшете.
@@ -268,8 +261,6 @@ private fun EqualizerUnifiedBody(
     audioBalance: Float,
     onPreampChange: (Float) -> Unit,
     onBalanceChange: (Float) -> Unit,
-    audioOutput: String,
-    onOutputSelect: (String) -> Unit,
     selectedPresetName: String,
     onApplyPreset: (EqPreset) -> Unit,
     onReset: () -> Unit,
@@ -337,37 +328,11 @@ private fun EqualizerUnifiedBody(
             }
         }
 
-        // ── Вывод звука: только СТЕРЕО ─────────────────────────────────────
-        // 3D-переключатель убран: android.media.audiofx.Virtualizer на планшете
-        // (Xiaomi + Dolby Atmos) перехватывал громкость — музыка играла громко при
-        // выключенном звуке устройства и меняла звучание на низкой громкости.
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            val outputs = listOf(
-                Triple("STEREO", Icons.Rounded.Headphones, "Стерео"),
-            )
-            outputs.forEach { (key, icon, label) ->
-                val sel = audioOutput == key
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (sel) c.accent else c.bgCard)
-                        .clickable { onOutputSelect(key) }
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Icon(icon, null, tint = if (sel) c.bgDeep else c.textSecondary, modifier = Modifier.size(18.dp))
-                        Text(label, color = if (sel) c.bgDeep else c.textSecondary, fontFamily = font, fontSize = 10.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
-                    }
-                }
-            }
-        }
-
         // ── Предусиление и баланс ──────────────────────────────────────────
+        // Чип «Стерео» (ряд «Вывод звука») УДАЛЁН: вывод всегда стерео, а
+        // кнопка-однострочник занимала целый ряд экрана впустую. Освободившееся
+        // место отдано полосам частот: в прокручиваемых режимах их высота
+        // увеличена, в компактном они растягиваются на весь остаток экрана.
         EqPreAmpAndBalanceSection(
             preampGain = preampGain,
             audioBalance = audioBalance,
@@ -683,7 +648,7 @@ fun EqualizerSheetContent(
     LaunchedEffect(Unit) {
         AppLogger.ui(
             "Эквалайзер (шторка)",
-            "та же раскладка в шторке из карточки песни: полосы, пресеты, стерео, preamp, баланс; 3D убран",
+            "та же раскладка в шторке из карточки песни: полосы, пресеты, preamp, баланс; 3D и чип «Стерео» убраны",
             "EqualizerSheetContent"
         )
     }
@@ -691,7 +656,6 @@ fun EqualizerSheetContent(
     val savedGains by viewModel.eqGains.collectAsState()
     val savedEnabled by viewModel.eqEnabled.collectAsState()
     val savedPresetName by viewModel.eqPresetName.collectAsState()
-    val audioOutput by viewModel.audioOutput.collectAsState()
     val savedPreampGain by viewModel.preampGain.collectAsState()
     val savedAudioBalance by viewModel.audioBalance.collectAsState()
 
@@ -763,7 +727,9 @@ fun EqualizerSheetContent(
                 gains = gains,
                 enabled = enabled,
                 bandsFillHeight = compact,
-                bandSliderHeight = (sheetMaxHeight * 0.30f).coerceIn(170.dp, 260.dp),
+                // Чип «Стерео» убран — его место отдано полосам: высота полос
+                // в шторке увеличена (0.30 → 0.36 высоты шторки).
+                bandSliderHeight = (sheetMaxHeight * 0.36f).coerceIn(170.dp, 300.dp),
                 onGainChange = onGainChange,
                 preampGain = preampGain,
                 audioBalance = audioBalance,
@@ -774,11 +740,6 @@ fun EqualizerSheetContent(
                 onBalanceChange = { v ->
                     audioBalance = v
                     viewModel.setAudioBalance(v)
-                },
-                audioOutput = audioOutput,
-                onOutputSelect = { key ->
-                    // Лог пишет сам MusicViewModel.setAudioOutput — здесь не дублируем.
-                    viewModel.setAudioOutput(key)
                 },
                 selectedPresetName = selectedPreset.name,
                 onApplyPreset = { applyPreset(it) },

@@ -98,12 +98,12 @@ object DebugOverlayController {
     var visible by mutableStateOf(false)
         private set
 
-    fun show() {
+    fun show(context: Context? = null) {
         // Порядок важен: сначала открываем гейт журналирования (AppLogger сам
         // напишет «Журналирование включено»), затем поднимаем монитор кадров —
-        // его стартовая запись тоже должна попасть в журнал.
+        // его стартовая запись (с герцовкой дисплея) тоже должна попасть в журнал.
         AppLogger.setConsoleOpen(true)
-        JankMonitor.start()
+        JankMonitor.start(context)
         visible = true
     }
 

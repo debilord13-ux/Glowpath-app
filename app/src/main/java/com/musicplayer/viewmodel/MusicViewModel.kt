@@ -40,6 +40,7 @@ import com.musicplayer.utils.SongsFileStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -536,7 +537,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     // Поколение воспроизведения — растёт на каждой команде переключения трека.
     // Все асинхронные колбэки (onPrepared/onError) и фейды проверяют его, чтобы
     // отработать только для актуального плеера (защита от двойного звука).
-    private var playbackGeneration = 0
+    // @Volatile — фейды теперь читают его из фонового потока (Dispatchers.Default).
+    @Volatile private var playbackGeneration = 0
     /** Активный фейд переключения (затухание старой / нарастание новой). */
     private var switchFadeJob: Job? = null
     /**
@@ -1487,15 +1489,23 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             return gen == playbackGeneration
         }
         val start = SystemClock.uptimeMillis()
-        while (gen == playbackGeneration) {
-            val progress = ((SystemClock.uptimeMillis() - start).toFloat() / fadeMs)
-                .coerceIn(0f, 1f)
-            val envelope = from + (target - from) * progress
-            dualEngine.setMasterEnvelope(envelope)
-            if (progress >= 1f) return true
-            delay(16)
+        // Огибающая двигается ВНЕ main thread (Dispatchers.Default) — как и
+        // кроссфейд в DualPlayerEngine: микрозависания интерфейса (кадры по
+        // 300–800 мс при смене трека) больше не «слипают» шаги громкости в
+        // слышимые скачки. Поколение проверяем В НАЧАЛЕ шага: устаревший фейд
+        // не успеет коснуться громкости нового плеера.
+        withContext(Dispatchers.Default) {
+            while (true) {
+                if (gen != playbackGeneration) break
+                val progress = ((SystemClock.uptimeMillis() - start).toFloat() / fadeMs)
+                    .coerceIn(0f, 1f)
+                val envelope = from + (target - from) * progress
+                dualEngine.setMasterEnvelope(envelope)
+                if (progress >= 1f) break
+                delay(16)
+            }
         }
-        return false
+        return gen == playbackGeneration
     }
 
     /**
@@ -2655,7 +2665,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             // onCompletion после освобождения плеера (был краш при удалении трека)
             try { it.setOnCompletionListener(null) } catch (_: Exception) {}
             try { if (it.isPlaying) it.stop() } catch (_: Exception) {}
-            try { it.release() } catch (_: Exception) {}
+            // release() — дорогая нативная операция (блокирует поток на сотни мс):
+            // уводим ВНЕ main thread, чтобы переключение трека не давало кадры-
+            // тормоза. Плеер уже остановлен и никем не используется.
+            viewModelScope.launch(Dispatchers.Default) {
+                try { it.release() } catch (_: Exception) {}
+            }
         }
         _duration.value = 0L
         syncBridgeState()

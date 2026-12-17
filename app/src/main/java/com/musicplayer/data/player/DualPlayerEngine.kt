@@ -17,6 +17,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 
 /** Защитный порог: не проверяем ранний конец исходящего трека в первые же кадры фейда. */
 private const val EARLY_END_GUARD_MS = 400L
@@ -52,15 +53,17 @@ class DualPlayerEngine(private val context: Context) {
 
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var transitionJob: Job? = null
-    private var transitionRunning = false
+    @Volatile private var transitionRunning = false
 
-    private var playerA: MediaPlayer? = null
-    private var playerB: MediaPlayer? = null
+    // @Volatile: шаги фейда теперь идут в фоне (Dispatchers.Default), а состояние
+    // меняется с main — без volatile фоновый поток мог бы видеть устаревшие ссылки.
+    @Volatile private var playerA: MediaPlayer? = null
+    @Volatile private var playerB: MediaPlayer? = null
 
-    private var userVolumeL: Float = 1f
-    private var userVolumeR: Float = 1f
-    private var playbackSpeed: Float = 1f
-    private var nextPrepared: Boolean = false
+    @Volatile private var userVolumeL: Float = 1f
+    @Volatile private var userVolumeR: Float = 1f
+    @Volatile private var playbackSpeed: Float = 1f
+    @Volatile private var nextPrepared: Boolean = false
 
     /**
      * Огибающая громкости мастера (0..1) поверх пользовательской громкости.
@@ -68,16 +71,16 @@ class DualPlayerEngine(private val context: Context) {
      * и плавный старт новой): ViewModel двигает только её, не трогая userVolume/duck.
      * Во время кроссфейда не применяется — там громкостью рулит сам переход.
      */
-    private var masterEnvelope: Float = 1f
+    @Volatile private var masterEnvelope: Float = 1f
 
     /** Приглушение аудиофокусом (гс/уведомления) — общий множитель на оба плеера,
      *  чтобы duck работал и во время кроссфейда. */
-    private var duckFactor: Float = 1f
+    @Volatile private var duckFactor: Float = 1f
 
     /** Последняя применённая громкость ИСХОДЯЩЕГО плеера кроссфейда (0..1).
      *  Нужна, чтобы при отмене кроссфейда погасить исходящий плеер плавно,
      *  начиная с фактической громкости, а не со слепой единицы. */
-    private var lastOutgoingVolume: Float = 1f
+    @Volatile private var lastOutgoingVolume: Float = 1f
 
     var onPlayerSwapped: ((masterPlayer: MediaPlayer) -> Unit)? = null
 
@@ -89,12 +92,23 @@ class DualPlayerEngine(private val context: Context) {
     var onNextPrepared: ((sessionId: Int) -> Unit)? = null
 
     fun setMasterPlayer(player: MediaPlayer) {
-        releaseQuiet(playerA)
-        releaseQuiet(playerB)
+        // Старые плееры освобождаем ВНЕ main thread: MediaPlayer.release() —
+        // дорогая нативная операция, на main она давала кадры по 200–800 мс
+        // (журнал 17.12: микрозависания сразу после «Мастер сменился»). Порядок
+        // важен: сначала громкость НОВОМУ плееру (без щелчка тишины), потом
+        // фоновый release старых.
+        val oldA = playerA
+        val oldB = playerB
+        playerA = player
         playerB = null
         nextPrepared = false
-        playerA = player
         applyVolume(player, masterEnvelope)
+        if (oldA != null || oldB != null) {
+            scope.launch(Dispatchers.Default) {
+                releaseQuiet(oldA)
+                releaseQuiet(oldB)
+            }
+        }
     }
 
     /** Мгновенно ставит огибающую мастера (0..1) — без изменения пользовательской громкости. */
@@ -152,8 +166,16 @@ class DualPlayerEngine(private val context: Context) {
 
     fun prepareNext(uri: Uri, startPositionMs: Long = 0L) {
         try {
-            releaseQuiet(playerB)
+            // Старый переходный плеер освобождаем ВНЕ main thread (release()
+            // блокирует вызывающий поток на сотни мс — в журнале это были кадры
+            // 284 мс сразу после «Готовлю плеер следующего трека»). Новому плееру
+            // это не мешает: каждый MediaPlayer живёт в своей аудио-сессии.
+            val previousNext = playerB
+            playerB = null
             nextPrepared = false
+            if (previousNext != null) {
+                scope.launch(Dispatchers.Default) { releaseQuiet(previousNext) }
+            }
             val prepareStartedAt = android.os.SystemClock.elapsedRealtime()
             AppLogger.d("Переход", "Готовлю плеер следующего трека (источник: ${uri.scheme ?: "?"})")
             val player = MediaPlayer()
@@ -233,8 +255,9 @@ class DualPlayerEngine(private val context: Context) {
                     "${OUTGOING_RELEASE_GRACE_MS} мс (защита эффект-чейна Xiaomi)"
             )
             scope.launch { fadeOutAndReleaseCancelled(outgoing, lastOutgoingVolume) }
-        } else {
-            releaseQuiet(outgoing)
+        } else if (outgoing != null) {
+            // Отмена НЕ работающего кроссфейда: release вне main thread.
+            scope.launch(Dispatchers.Default) { releaseQuiet(outgoing) }
         }
         playerA?.let { applyVolume(it, masterEnvelope) }
     }
@@ -253,12 +276,15 @@ class DualPlayerEngine(private val context: Context) {
                 val from = fromVolume.coerceIn(0f, 1f)
                 val fadeMs = 150L
                 val start = SystemClock.uptimeMillis()
-                while (true) {
-                    val t = ((SystemClock.uptimeMillis() - start).toFloat() / fadeMs).coerceIn(0f, 1f)
-                    val v = from * (1f - t)
-                    try { player.setVolume(v, v) } catch (_: Exception) { break }
-                    if (t >= 1f) break
-                    delay(16)
+                // Глушение и release — вне main thread, как в штатном кроссфейде.
+                withContext(Dispatchers.Default) {
+                    while (true) {
+                        val t = ((SystemClock.uptimeMillis() - start).toFloat() / fadeMs).coerceIn(0f, 1f)
+                        val v = from * (1f - t)
+                        try { player.setVolume(v, v) } catch (_: Exception) { break }
+                        if (t >= 1f) break
+                        delay(16)
+                    }
                 }
             } catch (_: Exception) {
             }
@@ -269,7 +295,7 @@ class DualPlayerEngine(private val context: Context) {
             "Исходящий плеер отменённого кроссфейда освобождён (плавное глушение + передышка " +
                 "${OUTGOING_RELEASE_GRACE_MS} мс) — release не попал в активный микс"
         )
-        releaseQuiet(player)
+        withContext(Dispatchers.Default) { releaseQuiet(player) }
     }
 
     fun notifyMasterReleased() {
@@ -277,8 +303,12 @@ class DualPlayerEngine(private val context: Context) {
         transitionRunning = false
         nextPrepared = false
         playerA = null
-        releaseQuiet(playerB)
+        val oldB = playerB
         playerB = null
+        // release() старого переходного плеера — вне main thread.
+        if (oldB != null) {
+            scope.launch(Dispatchers.Default) { releaseQuiet(oldB) }
+        }
     }
 
     fun performTransition(
@@ -345,7 +375,8 @@ class DualPlayerEngine(private val context: Context) {
             onSwapReady?.invoke()
             delay(OUTGOING_RELEASE_GRACE_MS)
             AppLogger.d("Переход", "Исходящий плеер освобождён (встык, пауза ${OUTGOING_RELEASE_GRACE_MS} мс)")
-            releaseQuiet(outgoing)
+            // release() вне main thread — он блокирует поток на сотни мс.
+            withContext(Dispatchers.Default) { releaseQuiet(outgoing) }
             playerB = null
             nextPrepared = false
             transitionTimer.finish("Переход", "смена без фейда завершена")
@@ -375,43 +406,56 @@ class DualPlayerEngine(private val context: Context) {
         // одинаковых строк подряд на каждом кроссфейде).
         var earlyEndHandled = false
 
-        while (true) {
-            val elapsed = SystemClock.uptimeMillis() - startAt
+        // ФЕЙД ИДЁТ ВНЕ MAIN THREAD (Dispatchers.Default). Почему это важно для
+        // ЗВУКА: шаги громкости считаются по wall-clock, но сами шаги выполнялись
+        // на main — и когда UI в момент смены мастера зависал на 284–785 мс
+        // (рекомпозиция экрана, новая обложка, release плееров — всё это видно
+        // в журнале 17.12 на «Соберись»/«Мои приоритеты»), фейд «слипался»:
+        // между соседними шагами громкость прыгала сразу на несколько процентов.
+        // На слух это и было «изменившимся звуком» на новом треке. Теперь
+        // огибающая двигается в фоне и от зависаний интерфейса не зависит;
+        // MediaPlayer.setVolume потокобезопасен.
+        // Ссылки на плееры захвачены заранее: во время фейда playerA/playerB
+        // с main не меняются (отмена идёт через transitionJob.cancel()).
+        withContext(Dispatchers.Default) {
+            while (true) {
+                val elapsed = SystemClock.uptimeMillis() - startAt
 
-            // Исходящий плеер уже закончил реальное аудио? Не тянем тишину до
-            // конца настройки — сжимаем остаток фейда, чтобы новый трек быстро
-            // дошёл до полной громкости.
-            if (!earlyEndHandled && elapsed > EARLY_END_GUARD_MS) {
-                val outgoingAlive = try { playerB?.isPlaying == true } catch (_: Exception) { false }
-                if (!outgoingAlive) {
-                    earlyEndHandled = true
-                    effectiveFadeMs = (elapsed + EARLY_END_COMPRESS_MS).coerceAtMost(fadeMs)
-                    AppLogger.d("Переход", "Исходящий трек кончился раньше фейда — остаток сжат до $effectiveFadeMs мс")
+                // Исходящий плеер уже закончил реальное аудио? Не тянем тишину до
+                // конца настройки — сжимаем остаток фейда, чтобы новый трек быстро
+                // дошёл до полной громкости.
+                if (!earlyEndHandled && elapsed > EARLY_END_GUARD_MS) {
+                    val outgoingAlive = try { outgoing.isPlaying == true } catch (_: Exception) { false }
+                    if (!outgoingAlive) {
+                        earlyEndHandled = true
+                        effectiveFadeMs = (elapsed + EARLY_END_COMPRESS_MS).coerceAtMost(fadeMs)
+                        AppLogger.d("Переход", "Исходящий трек кончился раньше фейда — остаток сжат до $effectiveFadeMs мс")
+                    }
                 }
+
+                val progress = (elapsed.toFloat() / effectiveFadeMs).coerceIn(0f, 1f)
+
+                val volIn = fadeIn(progress, settings.curveIn)
+                val volOut = fadeOut(progress, settings.curveOut)
+                lastOutgoingVolume = volOut
+
+                try {
+                    applyVolume(nextPlayer, volIn)
+                } catch (_: Exception) {
+                    break
+                }
+                try {
+                    applyVolume(outgoing, volOut)
+                } catch (_: Exception) {
+                }
+
+                if (elapsed >= effectiveFadeMs) break
+                delay(stepMs)
             }
-
-            val progress = (elapsed.toFloat() / effectiveFadeMs).coerceIn(0f, 1f)
-
-            val volIn = fadeIn(progress, settings.curveIn)
-            val volOut = fadeOut(progress, settings.curveOut)
-            lastOutgoingVolume = volOut
-
-            try {
-                applyVolume(playerA, volIn)
-            } catch (_: Exception) {
-                break
-            }
-            try {
-                applyVolume(playerB, volOut)
-            } catch (_: Exception) {
-            }
-
-            if (elapsed >= effectiveFadeMs) break
-            delay(stepMs)
         }
 
         masterEnvelope = 1f
-        applyVolume(playerA, 1f)
+        applyVolume(nextPlayer, 1f)
         // Отпускаем исходящий плеер с передышкой. Мгновенный release()
         // посреди активного микса на части прошивок (Xiaomi/Redmi) оставляет
         // артефакт в эффект-чейне — «испорченный» звук уже в новом треке,
@@ -420,7 +464,9 @@ class DualPlayerEngine(private val context: Context) {
         // полсекунды задержки на слух неощутимы.
         delay(OUTGOING_RELEASE_GRACE_MS)
         AppLogger.d("Переход", "Исходящий плеер освобождён (пауза ${OUTGOING_RELEASE_GRACE_MS} мс после фейда)")
-        releaseQuiet(outgoing)
+        // release() — тяжёлая нативная операция: выполняем ВНЕ main thread,
+        // иначе сразу после кроссфейда получаем кадры по 300–800 мс (журнал 17.12).
+        withContext(Dispatchers.Default) { releaseQuiet(outgoing) }
         playerB = null
         nextPrepared = false
         transitionTimer.finish("Переход", "кроссфейд завершён")
