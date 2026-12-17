@@ -104,17 +104,33 @@ class MainActivity : ComponentActivity() {
      *  появляется, а фоновый сервис быстро теряет приоритет и выгружается. */
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* результат не критичен: без уведомлений плеер всё равно играет */ }
+    ) { granted ->
+        // Каждое изменение разрешения пишется в журнал с методом-источником.
+        AppLogger.permission(
+            "POST_NOTIFICATIONS",
+            granted,
+            "уведомления плеера (Android 13+) — метод: MainActivity.notificationPermissionLauncher"
+        )
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        AppLogger.event(
+            "Жизненный цикл",
+            "MainActivity.onCreate: создаётся корневой интерфейс (Compose setContent), " +
+                "тема, навигация, панель логов — метод: MainActivity.onCreate"
+        )
 
         // Android 13+: уведомления показываются только после явного разрешения.
         // Просим при первом запуске — шторка плеера и работа в фоне критичны для плеера.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
+            AppLogger.event(
+                "Разрешения",
+                "Запрашиваю разрешение POST_NOTIFICATIONS (Android 13+) — метод: MainActivity.onCreate"
+            )
             notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
 
@@ -139,6 +155,12 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
+            AppLogger.ui(
+                "MainActivity",
+                "корневой интерфейс: тема MusicPlayerTheme, MusicPlayerApp (вкладки/навигация), " +
+                    "панель логов DebugLogOverlayHost",
+                "MainActivity.onCreate → setContent"
+            )
             val viewModel: MusicViewModel = viewModel()
             val settings by viewModel.settings.collectAsState()
 
@@ -197,6 +219,10 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        AppLogger.event(
+            "Жизненный цикл",
+            "MainActivity.onNewIntent: ${intent.action ?: "без действия"} — метод: MainActivity.onNewIntent"
+        )
 
         if (
             intent.action == Intent.ACTION_VIEW &&

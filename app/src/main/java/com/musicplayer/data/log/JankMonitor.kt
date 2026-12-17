@@ -106,13 +106,17 @@ object JankMonitor {
             ""
         }
         // Пользователь просил в записях о зависаниях указывать, ОТКУДА взяты
-        // миллисекунды: подписываем метод-источник замера в каждом сообщении.
+        // миллисекунды и какой метод что делал: подписываем метод-источник замера
+        // и ПОСЛЕДНЕЕ действие приложения (тег, сообщение, метод) — это даёт
+        // «детализацию по методам» при разборе зависания.
+        val lastAction = AppLogger.lastActivity()
+        val lastText = if (lastAction.isBlank()) "" else "; последнее действие: $lastAction"
         AppLogger.timing(
             "Зависания",
             String.format(
                 Locale.US,
-                "Микрозависание UI: кадр %.1f мс вместо 16.6%s (источник замера: JankMonitor.doFrame → Choreographer, интервал между кадрами)",
-                frameMs, extra
+                "Микрозависание UI: кадр %.1f мс вместо 16.6%s (источник замера: JankMonitor.doFrame → Choreographer, интервал между кадрами)%s",
+                frameMs, extra, lastText
             ),
             frameMs.toLong()
         )

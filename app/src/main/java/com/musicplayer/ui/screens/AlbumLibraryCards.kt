@@ -36,6 +36,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.musicplayer.data.Song
+import com.musicplayer.data.log.AppLogger
 import com.musicplayer.ui.components.BottomChromeExtraSpace
 import com.musicplayer.ui.components.LocalBottomChromeHeight
 import com.musicplayer.ui.components.OptimizedAlbumArt
@@ -194,29 +195,53 @@ internal fun SharedTransitionScope.AlbumDetailPage(
     val keyboard = LocalSoftwareKeyboardController.current
     var searching by rememberSaveable(album.key) { mutableStateOf(false) }
     var query by rememberSaveable(album.key) { mutableStateOf("") }
-    var sort by rememberSaveable(album.key) { mutableStateOf(AlbumSongSort.Original) }
+    // По умолчанию в ПЛЕЙЛИСТЕ — «Недавние»: последним добавленный трек сверху,
+    // чем старше трек, тем ниже. В альбоме остаётся исходный порядок треков.
+    var sort by rememberSaveable(album.key) {
+        mutableStateOf(if (album.playlist != null) AlbumSongSort.DateAdded else AlbumSongSort.Original)
+    }
     var sortMenu by remember { mutableStateOf(false) }
+    LaunchedEffect(album.key) {
+        AppLogger.ui(
+            if (album.playlist != null) "Страница плейлиста" else "Страница альбома",
+            "«${album.title}»: ${album.songs.size} треков, сортировка по умолчанию ${sort.label}",
+            "AlbumDetailPage"
+        )
+    }
+    LaunchedEffect(album.key, sort) {
+        AppLogger.event(
+            "Интерфейс",
+            "Сортировка треков «${album.title}»: ${sort.label} — метод: AlbumDetailPage.sort"
+        )
+    }
     val tracks = remember(album.songs, sort) {
-        when (sort) {
-            AlbumSongSort.Original -> album.songs
-            AlbumSongSort.Title -> album.songs.sortedBy { it.displayTitle().lowercase() }
-            AlbumSongSort.TitleDesc -> album.songs.sortedByDescending { it.displayTitle().lowercase() }
-            AlbumSongSort.Artist -> album.songs.sortedWith(
-                compareBy<Song>({ it.displayArtist().lowercase() }, { it.displayTitle().lowercase() })
-            )
-            AlbumSongSort.ArtistDesc -> album.songs.sortedWith(
-                compareBy<Song>({ it.displayArtist().lowercase() }, { it.displayTitle().lowercase() }).reversed()
-            )
-            AlbumSongSort.Album -> album.songs.sortedWith(
-                compareBy<Song>({ it.album.lowercase() }, { it.displayTitle().lowercase() })
-            )
-            AlbumSongSort.AlbumDesc -> album.songs.sortedWith(
-                compareBy<Song>({ it.album.lowercase() }, { it.displayTitle().lowercase() }).reversed()
-            )
-            AlbumSongSort.Duration -> album.songs.sortedBy { it.duration }
-            AlbumSongSort.DurationDesc -> album.songs.sortedByDescending { it.duration }
-            AlbumSongSort.DateAdded -> album.songs.sortedByDescending { it.id }
-            AlbumSongSort.DateAddedOldest -> album.songs.sortedBy { it.id }
+        AppLogger.measure("Интерфейс", "Сортировка треков «${album.title}»") {
+            when (sort) {
+                AlbumSongSort.Original -> album.songs
+                AlbumSongSort.Title -> album.songs.sortedBy { it.displayTitle().lowercase() }
+                AlbumSongSort.TitleDesc -> album.songs.sortedByDescending { it.displayTitle().lowercase() }
+                AlbumSongSort.Artist -> album.songs.sortedWith(
+                    compareBy<Song>({ it.displayArtist().lowercase() }, { it.displayTitle().lowercase() })
+                )
+                AlbumSongSort.ArtistDesc -> album.songs.sortedWith(
+                    compareBy<Song>({ it.displayArtist().lowercase() }, { it.displayTitle().lowercase() }).reversed()
+                )
+                AlbumSongSort.Album -> album.songs.sortedWith(
+                    compareBy<Song>({ it.album.lowercase() }, { it.displayTitle().lowercase() })
+                )
+                AlbumSongSort.AlbumDesc -> album.songs.sortedWith(
+                    compareBy<Song>({ it.album.lowercase() }, { it.displayTitle().lowercase() }).reversed()
+                )
+                AlbumSongSort.Duration -> album.songs.sortedBy { it.duration }
+                AlbumSongSort.DurationDesc -> album.songs.sortedByDescending { it.duration }
+                // В плейлисте songs хранятся в порядке добавления: переворачиваем его,
+                // чтобы последним добавленный трек оказался первым. Иначе id из MediaStore
+                // не отражает момент добавления в плейлист.
+                AlbumSongSort.DateAdded -> if (album.playlist != null) album.songs.asReversed()
+                    else album.songs.sortedByDescending { it.id }
+                AlbumSongSort.DateAddedOldest -> if (album.playlist != null) album.songs
+                    else album.songs.sortedBy { it.id }
+            }
         }
     }
     val visibleTracks = remember(tracks, query) {

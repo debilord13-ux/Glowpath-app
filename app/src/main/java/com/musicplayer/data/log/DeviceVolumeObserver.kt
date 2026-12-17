@@ -1,0 +1,105 @@
+package com.musicplayer.data.log
+
+import android.content.Context
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+
+/**
+ * Наблюдатель громкости УСТРОЙСТВА (системный STREAM_MUSIC).
+ *
+ * Зачем: пользователь просил записывать в журнал КАЖДОЕ изменение громкости
+ * на устройстве — увеличение, уменьшение, mute. Приложение играет через
+ * MediaPlayer.setVolume, который умножается на системный STREAM_MUSIC, поэтому
+ * фактическая громкость зависит именно от этого стрима.
+ *
+ * Как: каждые [POLL_MS] мс читаем AudioManager.getStreamVolume(STREAM_MUSIC)
+ * и сравниваем с предыдущим значением. Наблюдатель работает ТОЛЬКО пока открыто
+ * окно логов (его запускает/останавливает DebugLogOverlay) — без открытой панели
+ * опроса и записей нет вообще, как и требует правило «логируем только при
+ * открытом окне логов».
+ *
+ * В каждой записи указан метод-источник (DeviceVolumeObserver.check) — «какой
+ * код взял эти проценты/значения».
+ */
+object DeviceVolumeObserver {
+
+    /** Период опроса системной громкости. */
+    private const val POLL_MS = 400L
+
+    private val handler by lazy { Handler(Looper.getMainLooper()) }
+
+    private var running = false
+    private var appContext: Context? = null
+    private var lastIndex = -1
+    private var lastMax = -1
+    private var lastMute = false
+
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!running) return
+            try {
+                check()
+            } catch (_: Throwable) {
+                // Наблюдатель не имеет права уронить приложение.
+            }
+            if (running) handler.postDelayed(this, POLL_MS)
+        }
+    }
+
+    /** Запуск наблюдателя; повторный вызов безопасен. */
+    fun start(context: Context) {
+        if (running) return
+        appContext = context.applicationContext
+        val am = appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        running = true
+        lastIndex = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        lastMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        lastMute = am.isStreamMute(AudioManager.STREAM_MUSIC)
+        val muteText = if (lastMute) " (MUTE)" else ""
+        AppLogger.event(
+            "Громкость устройства",
+            "Наблюдатель запущен: STREAM_MUSIC $lastIndex/$lastMax$muteText " +
+                "(метод: DeviceVolumeObserver.start; опрос AudioManager каждые $POLL_MS мс, " +
+                "только пока открыто окно логов)"
+        )
+        handler.postDelayed(tick, POLL_MS)
+    }
+
+    /** Остановка наблюдателя; повторный вызов безопасен. */
+    fun stop() {
+        if (!running) return
+        running = false
+        handler.removeCallbacks(tick)
+        AppLogger.event(
+            "Громкость устройства",
+            "Наблюдатель остановлен (окно логов закрыто) — метод: DeviceVolumeObserver.stop"
+        )
+    }
+
+    private fun check() {
+        val am = appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val index = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        val mute = am.isStreamMute(AudioManager.STREAM_MUSIC)
+        if (index == lastIndex && max == lastMax && mute == lastMute) return
+
+        val direction = when {
+            index > lastIndex -> "увеличение"
+            index < lastIndex -> "уменьшение"
+            else -> "индекс не изменился (mute/другое)"
+        }
+        val percent = if (max > 0) index * 100 / max else 0
+        val muteText = if (mute) ", MUTE" else ""
+        AppLogger.event(
+            "Громкость устройства",
+            "Изменение громкости УСТРОЙСТВА (STREAM_MUSIC): " +
+                "$lastIndex/$lastMax → $index/$max ($percent%), $direction$muteText — " +
+                "приложение играет через системный стрим и обязано следовать этой громкости " +
+                "(метод: DeviceVolumeObserver.check, опрос AudioManager)"
+        )
+        lastIndex = index
+        lastMax = max
+        lastMute = mute
+    }
+}

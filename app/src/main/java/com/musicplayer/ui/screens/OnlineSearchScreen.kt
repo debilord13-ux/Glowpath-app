@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.musicplayer.data.*
+import com.musicplayer.data.log.AppLogger
 import com.musicplayer.ui.components.*
 import com.musicplayer.ui.theme.LocalAppFontFamily
 import com.musicplayer.viewmodel.MusicViewModel
@@ -70,6 +71,13 @@ fun OnlineSearchScreen(
     searchViewModel: OnlineSearchViewModel = viewModel(),
     isActive: Boolean = true,
 ) {
+    LaunchedEffect(Unit) {
+        AppLogger.ui(
+            "Онлайн-поиск",
+            "строка запроса, история, источники, карточки треков, загрузки",
+            "OnlineSearchScreen"
+        )
+    }
     val bridgeQuery by searchViewModel.bridgeQuery.collectAsState()
     val submittedQuery by searchViewModel.submittedQuery.collectAsState()
     var query by rememberSaveable { mutableStateOf(searchViewModel.submittedQuery.value) }

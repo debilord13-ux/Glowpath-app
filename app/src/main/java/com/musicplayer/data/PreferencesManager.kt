@@ -372,9 +372,6 @@ class PreferencesManager(context: Context) {
      *  больше нет, по просьбе пользователя остаёмся только на стерео. */
     fun loadAudioOutput(): String = "STEREO"
 
-    fun saveSpatialAudio(enabled: Boolean) = prefs.edit().putBoolean("spatial_audio", enabled).apply()
-    fun loadSpatialAudio(): Boolean        = prefs.getBoolean("spatial_audio", false)
-
     // ── Pre-Amp gain (-12..+12 dB) ───────────────────────────────────────────
     fun savePreAmpGain(gain: Float) = prefs.edit().putFloat("preamp_gain", gain).apply()
     fun loadPreAmpGain(): Float     = prefs.getFloat("preamp_gain", 0f)

@@ -69,6 +69,7 @@ import coil.size.Size as CoilSize
 import com.musicplayer.R
 import com.musicplayer.data.RepeatMode
 import com.musicplayer.data.SongColorCache
+import com.musicplayer.data.log.AppLogger
 import com.musicplayer.data.toTimeString
 import com.musicplayer.ui.components.*
 import com.musicplayer.ui.components.instrumentIconRes
@@ -95,6 +96,13 @@ fun PlayerScreen(
     onLyricsClick: () -> Unit = {},
     onEditLyricsClick: () -> Unit = {}
 ) {
+    LaunchedEffect(Unit) {
+        AppLogger.ui(
+            "Плеер",
+            "обложка, название, слайдеры громкости/скорости, очередь, текст, действия с треком",
+            "PlayerScreen"
+        )
+    }
     val c = MaterialTheme.colorScheme
     val context = LocalContext.current
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -1065,7 +1073,7 @@ fun TrackSettingsOverlay(
                         if (song != null) {
                             add(SheetAction(Icons.Rounded.Lyrics, "Редактор текста", "Тайминги строк и слов вручную") { onEditLyrics() })
                         }
-                        add(SheetAction(Icons.Rounded.Equalizer, "Эквалайзер", "Пресеты, полосы частот и 3D-звук") { showEqualizerSheet = true })
+                        add(SheetAction(Icons.Rounded.Equalizer, "Эквалайзер", "Пресеты, полосы частот, стерео и баланс") { showEqualizerSheet = true })
                         add(SheetAction(Icons.Rounded.AddAlert, "Поставить на звонок", "Сделать этот трек мелодией входящего вызова") { onSetRingtone() })
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

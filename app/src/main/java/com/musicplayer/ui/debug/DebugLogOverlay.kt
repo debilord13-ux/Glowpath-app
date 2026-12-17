@@ -43,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -69,6 +70,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.musicplayer.data.log.AppLogger
+import com.musicplayer.data.log.DeviceVolumeObserver
 import com.musicplayer.data.log.JankMonitor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -122,6 +124,30 @@ private val LogWindowMinHeight = 200.dp
 @Composable
 fun DebugLogOverlayHost() {
     if (!DebugOverlayController.visible) return
+    val logContext = LocalContext.current
+    DisposableEffect(Unit) {
+        AppLogger.ui(
+            "Окно логов",
+            "плавающее окно журнала: перетаскивание, изменение размера, фильтры, поиск, " +
+                "список записей, кнопки «Копировать/Сохранить TXT/Очистить»",
+            "DebugLogOverlayHost"
+        )
+        DeviceVolumeObserver.start(logContext.applicationContext ?: logContext)
+        // Снимок разрешений при открытии журнала: пользователь видит, что уже выдано,
+        // а дальнейшие изменения попадают в записи AppLogger.permission.
+        fun granted(permission: String): Boolean =
+            logContext.checkSelfPermission(permission) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        AppLogger.event(
+            "Разрешения",
+            "Снимок разрешений при открытии журнала: POST_NOTIFICATIONS=" +
+                "${if (granted("android.permission.POST_NOTIFICATIONS")) "выдано" else "нет"}; " +
+                "READ_MEDIA_AUDIO=${if (granted("android.permission.READ_MEDIA_AUDIO")) "выдано" else "нет"}; " +
+                "READ_EXTERNAL_STORAGE=${if (granted("android.permission.READ_EXTERNAL_STORAGE")) "выдано" else "нет"} " +
+                "(метод: DebugLogOverlayHost)"
+        )
+        onDispose { DeviceVolumeObserver.stop() }
+    }
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val density = LocalDensity.current
         // Габариты экрана читаем через State: жест перетаскивания живёт дольше
@@ -504,6 +530,15 @@ private fun LogRow(entry: AppLogger.LogEntry) {
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
+        }
+        if (entry.origin.isNotBlank()) {
+            Text(
+                "метод: ${entry.origin}",
+                Modifier.padding(top = 1.dp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         Text(
             entry.message,

@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.musicplayer.data.AppTheme
+import com.musicplayer.data.log.AppLogger
 import com.musicplayer.data.InterfaceStyle
 import com.musicplayer.data.PlayerSettings
 import com.musicplayer.data.RepeatMode
@@ -131,6 +132,13 @@ fun SettingsScreen(
     onFontClick: () -> Unit = {},
     onAboutClick: () -> Unit = {}
 ) {
+    LaunchedEffect(Unit) {
+        AppLogger.ui(
+            "Настройки",
+            "тема, переходы, анимации, звук, верхняя панель, шрифты, статистика, о приложении",
+            "SettingsScreen"
+        )
+    }
     val context = LocalContext.current
     val settings by viewModel.settings.collectAsState()
     var showThemeDialog by remember { mutableStateOf(false) }

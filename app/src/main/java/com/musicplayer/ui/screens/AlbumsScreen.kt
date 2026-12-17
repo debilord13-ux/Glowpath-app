@@ -3,6 +3,7 @@ package com.musicplayer.ui.screens
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import com.musicplayer.data.log.AppLogger
 import com.musicplayer.viewmodel.MusicViewModel
 
 @Composable
@@ -11,6 +12,13 @@ fun AlbumsScreen(
     onPlaybackStarted: () -> Unit,
     isActive: Boolean = true,
 ) {
+    LaunchedEffect(Unit) {
+        AppLogger.ui(
+            "Альбомы и плейлисты",
+            "сетка альбомов/плейлистов, сортировка, выбор, страницы коллекций",
+            "AlbumsScreen"
+        )
+    }
     val songs by viewModel.songs.collectAsState()
     val userAlbums by viewModel.userAlbums.collectAsState()
     val currentSong by viewModel.currentSong.collectAsState()

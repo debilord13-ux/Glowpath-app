@@ -91,6 +91,10 @@ object AppLogger {
         val message: String,
         val durationMs: Long? = null,
         val throwable: Throwable? = null,
+        /** Метод-источник записи (Class.method(File.kt:строка)) — виден в панели
+         *  и в экспорте, чтобы было понятно, какой код «за что отвечал».
+         *  Заполняется только при открытом окне логов (гейт). */
+        val origin: String = "",
     ) {
         /** «23:11:04.512» — для строк в панели логов. */
         fun formattedTime(): String =
@@ -120,6 +124,9 @@ object AppLogger {
         durationMs: Long? = null,
     ) {
         if (!consoleOpen && level != Level.CRASH) return
+        // Метод-источник: какой код вызвал запись. Стек ходим ТОЛЬКО при
+        // открытом окне логов — без панели гейт выше уже вышел, стоимость нулевая.
+        val origin = if (consoleOpen) captureOrigin() else ""
         val entry = LogEntry(
             id = idGen.incrementAndGet(),
             time = System.currentTimeMillis(),
@@ -128,6 +135,7 @@ object AppLogger {
             message = message,
             durationMs = durationMs,
             throwable = throwable,
+            origin = origin,
         )
         append(entry)
         try {
@@ -143,6 +151,26 @@ object AppLogger {
 
     /** Событие пользователя/приложения («создан плейлист», «запущен кроссфейд»). */
     fun event(tag: String, message: String) = log(Level.INFO, tag, message)
+
+    /** Создание интерфейсного элемента/экрана: пишем, ЧТО и каким методом
+     *  собрано (пользователь просил видеть в логах интерфейс и тексты, которые
+     *  вшиты в код). Гейт общий — без открытого окна логов запись не создаётся. */
+    fun ui(screen: String, details: String, method: String = "") {
+        val m = if (method.isNotBlank()) method else if (consoleOpen) captureOrigin() else ""
+        log(
+            Level.INFO, "Интерфейс",
+            "Создан интерфейс «$screen»: $details" + if (m.isNotBlank()) " (метод: $m)" else ""
+        )
+    }
+
+    /** Изменение разрешения Android: «что запросили/получили» и каким методом. */
+    fun permission(permission: String, granted: Boolean, details: String = "") {
+        event(
+            "Разрешения",
+            "Разрешение $permission: ${if (granted) "выдано" else "отклонено"}" +
+                if (details.isNotBlank()) " — $details" else ""
+        )
+    }
     fun w(tag: String, message: String, throwable: Throwable? = null) = log(Level.WARN, tag, message, throwable)
     fun e(tag: String, message: String, throwable: Throwable? = null) = log(Level.ERROR, tag, message, throwable)
 
@@ -170,8 +198,27 @@ object AppLogger {
             while (buffer.size > MAX_ENTRIES) buffer.removeFirst()
             snapshot = buffer.toList()
         }
+        // Последнее действие приложения — контекст для записей о зависаниях
+        // (JankMonitor приписывает его к медленному кадру). Сами записи о
+        // зависаниях и служебные записи журнала контекстом не становятся — иначе
+        // «последнее действие» всегда было бы предыдущим зависанием.
+        if (entry.tag != "Зависания" && entry.tag != SELF_TAG) {
+            lastActivityText = "${entry.tag}: ${entry.message}"
+            lastActivityOrigin = entry.origin
+        }
         _entries.value = snapshot
     }
+
+    /** Последняя запись журнала — «что делало приложение» в момент зависания. */
+    @Volatile
+    private var lastActivityText: String = ""
+
+    @Volatile
+    private var lastActivityOrigin: String = ""
+
+    fun lastActivity(): String =
+        if (lastActivityOrigin.isBlank()) lastActivityText
+        else "$lastActivityText [метод: $lastActivityOrigin]"
 
     // ── Замеры длительности ───────────────────────────────────────────────────
 
@@ -205,11 +252,13 @@ object AppLogger {
         }
     }
 
-    /** Имя метода, создавшего таймер: первый кадр стека вне AppLogger. */
+    /** Метод, вызвавший запись: первый кадр стека вне класса журнала
+     *  (AppLogger и его вложенный Timer). Формат Class.method(File.kt:строка)
+     *  — «где и как» в чистом виде. */
     private fun captureOrigin(): String = runCatching {
         Throwable().stackTrace
-            .firstOrNull { !it.className.startsWith("com.musicplayer.data.log") }
-            ?.let { "${it.className.substringAfterLast('.')}.${it.methodName}" }
+            .firstOrNull { !it.className.startsWith("com.musicplayer.data.log.AppLogger") }
+            ?.let { "${it.className.substringAfterLast('.')}.${it.methodName}(${it.fileName}:${it.lineNumber})" }
             ?: "неизвестный метод"
     }.getOrDefault("")
 
@@ -351,6 +400,9 @@ object AppLogger {
         append(entry.message)
         if (entry.durationMs != null) {
             append(" (").append(entry.durationMs).append(" мс)")
+        }
+        if (entry.origin.isNotBlank()) {
+            append(" [метод: ").append(entry.origin).append(']')
         }
         if (entry.throwable != null) {
             append('\n')

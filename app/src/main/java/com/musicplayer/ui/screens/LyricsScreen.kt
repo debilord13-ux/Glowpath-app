@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.size.Size as CoilSize
+import com.musicplayer.data.log.AppLogger
 import com.musicplayer.ui.components.FadingEdges
 import com.musicplayer.ui.components.LyricsLine
 import com.musicplayer.ui.components.LyricsView
@@ -95,6 +96,13 @@ fun LyricsScreen(
     viewModel: MusicViewModel,
     onBack: () -> Unit
 ) {
+    LaunchedEffect(Unit) {
+        AppLogger.ui(
+            "Текст песни",
+            "синхронизированный текст, караоке, прокрутка, переключатели",
+            "LyricsScreen"
+        )
+    }
     val c       = MaterialTheme.colorScheme
     val haptic  = LocalHapticFeedback.current
     val density = LocalDensity.current

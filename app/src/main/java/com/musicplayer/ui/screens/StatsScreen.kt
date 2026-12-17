@@ -38,6 +38,7 @@ import com.musicplayer.R
 import com.musicplayer.data.stats.AlbumPlaybackSummary
 import com.musicplayer.data.stats.ArtistPlaybackSummary
 import com.musicplayer.data.stats.PlaybackStatsSummary
+import com.musicplayer.data.log.AppLogger
 import com.musicplayer.data.stats.SongPlaybackSummary
 import com.musicplayer.data.stats.StatsShareUtils
 import com.musicplayer.data.stats.StatsTimeRange
@@ -73,6 +74,13 @@ fun StatsScreen(
     musicViewModel: MusicViewModel,
     onBack: () -> Unit
 ) {
+    LaunchedEffect(Unit) {
+        AppLogger.ui(
+            "Статистика",
+            "периоды, графики прослушивания, исполнители/альбомы/треки",
+            "StatsScreen"
+        )
+    }
     val c             = MaterialTheme.colorScheme
     val context       = LocalContext.current
     val statsViewModel: StatsViewModel = viewModel()

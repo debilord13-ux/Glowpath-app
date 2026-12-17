@@ -255,11 +255,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val _eqPresetName = MutableStateFlow(prefs.loadEqPresetName())
     val eqPresetName: StateFlow<String> = _eqPresetName.asStateFlow()
 
+    // Вывод звука: только СТЕРЕО. «Динамик»/«Трубка» убраны — смена режима
+    // вывода на части прошивок ломала звук и не меняла реальный аудиотракт.
     private val _audioOutput = MutableStateFlow(prefs.loadAudioOutput())
     val audioOutput: StateFlow<String> = _audioOutput.asStateFlow()
-
-    private val _spatialAudio = MutableStateFlow(prefs.loadSpatialAudio())
-    val spatialAudio: StateFlow<Boolean> = _spatialAudio.asStateFlow()
 
     // ── Pre-Amp gain (-12..+12 dB, applied as volume multiplier) ─────────────
     private val _preampGain = MutableStateFlow(prefs.loadPreAmpGain())
@@ -269,22 +268,26 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val _audioBalance = MutableStateFlow(prefs.loadAudioBalance())
     val audioBalance: StateFlow<Float> = _audioBalance.asStateFlow()
 
-    /** Equalizer Android effect (null if device doesn't support it) */
+    /** Equalizer Android effect (null if device doesn't support it).
+     *  3D-эффект (android.media.audiofx.Virtualizer) ПОЛНОСТЬЮ УДАЛЁН: на планшете
+     *  (Xiaomi + Dolby Atmos) он перехватывал управление громкостью — музыка играла
+     *  громко даже при выключенном звуке устройства и «менялась» на низкой
+     *  громкости. Пользователь экспериментально подтвердил: без 3D-переключателя
+     *  громкость чётко следует системной. Звучание теперь идёт напрямую через
+     *  MediaPlayer.setVolume → системный STREAM_MUSIC. */
     private var androidEqualizer: android.media.audiofx.Equalizer? = null
-    private var androidVirtualizer: android.media.audiofx.Virtualizer? = null
-    /** Сессия, к которой привязаны эффекты. Все плееры (мастер и переходный)
-     *  работают в одной сессии — эффекты не пересоздаются посреди кроссфейда
-     *  и действуют на оба трека одновременно. */
+    /** Сессия, к которой привязан эквалайзер. Все плееры (мастер и переходный)
+     *  работают в одной сессии — эффект не пересоздаётся посреди кроссфейда
+     *  и действует на оба трека одновременно. */
     private var eqSessionId: Int = -1
     /**
-     * Эффекты, подготовленные ЗАРАНЕЕ под сессию СЛЕДУЮЩЕГО (переходного) плеера
-     * кроссфейда. Создаются в тихий момент (при prepareNext) и поднимаются уже
+     * Эквалайзер, подготовленный ЗАРАНЕЕ под сессию СЛЕДУЮЩЕГО (переходного) плеера
+     * кроссфейда. Создаётся в тихий момент (при prepareNext) и поднимается уже
      * ПОСЛЕ конца кроссфейда: создание/освобождение AudioEffect посреди активного
      * микса на части прошивок (Xiaomi/Redmi) звучит как искажение звука после
      * перехода, которое лечится только выключением-включением воспроизведения.
      */
     private var pendingEqualizer: android.media.audiofx.Equalizer? = null
-    private var pendingVirtualizer: android.media.audiofx.Virtualizer? = null
     private var pendingEqSessionId: Int = -1
 
     fun updateEqGains(gains: List<Float>) {
@@ -314,16 +317,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setAudioOutput(output: String) {
-        AppLogger.event("Эквалайзер", "Вывод звука: $output")
+        AppLogger.event("Эквалайзер", "Вывод звука: $output (доступен только стерео)")
         _audioOutput.value = output
         prefs.saveAudioOutput(output)
-    }
-
-    fun setSpatialAudio(enabled: Boolean) {
-        AppLogger.event("Эквалайзер", "3D-звук ${if (enabled) "включён" else "выключен"}")
-        _spatialAudio.value = enabled
-        prefs.saveSpatialAudio(enabled)
-        androidVirtualizer?.enabled = enabled
     }
 
     fun setPreAmpGain(gain: Float) {
@@ -405,35 +401,50 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Освобождает пару эффектов, подготовленную под отменённый/устаревший переход. */
+    /** Краткий снимок системной громкости — прикладывается к записям о звуке,
+     *  чтобы в логах было видно, ЧТО делало устройство в момент смены звучания
+     *  (в том числе при подозрении на Dolby Atmos). */
+    private fun deviceAudioSnapshot(): String {
+        return try {
+            val am = getApplication<Application>().getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val idx = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val mute = am.isStreamMute(AudioManager.STREAM_MUSIC)
+            val musicActive = am.isMusicActive
+            "устройство: STREAM_MUSIC $idx/$max${if (mute) " MUTE" else ""}, musicActive=$musicActive; " +
+                "вывод: стерео; 3D-эффект удалён"
+        } catch (_: Exception) {
+            "устройство: состояние недоступно"
+        }
+    }
+
+    /** Освобождает эквалайзер, подготовленный под отменённый/устаревший переход. */
     private fun releasePendingEffects() {
-        val hadPending = pendingEqualizer != null || pendingVirtualizer != null || pendingEqSessionId != -1
+        val hadPending = pendingEqualizer != null || pendingEqSessionId != -1
         if (hadPending) {
-            AppLogger.d("Эффекты", "Освобождаю подготовленную пару эффектов (сессия $pendingEqSessionId) — переход отменён/не актуален")
+            AppLogger.d("Эффекты", "Освобождаю подготовленный эквалайзер (сессия $pendingEqSessionId) — переход отменён/не актуален")
         }
         try { pendingEqualizer?.release() } catch (_: Exception) {}
-        try { pendingVirtualizer?.release() } catch (_: Exception) {}
         pendingEqualizer = null
-        pendingVirtualizer = null
         pendingEqSessionId = -1
     }
 
     /**
-     * Готовит эффекты под сессию переходного плеера ЗАРАНЕЕ (вызывается из
-     * DualPlayerEngine.onNextPrepared — задолго до кроссфейда). Пару активной
-     * сессии не трогаем: исходящий трек продолжает играть со своими эффектами.
+     * Готовит эквалайзер под сессию переходного плеера ЗАРАНЕЕ (вызывается из
+     * DualPlayerEngine.onNextPrepared — задолго до кроссфейда). Активную сессию
+     * не трогаем: исходящий трек продолжает играть со своими эффектами.
      */
     private fun prepareEffectsForSession(sessionId: Int) {
         if (sessionId <= 0) return
         if (pendingEqSessionId == sessionId && pendingEqualizer != null) {
             try { pendingEqualizer?.enabled = _eqEnabled.value } catch (_: Exception) {}
-            try { pendingVirtualizer?.enabled = _spatialAudio.value } catch (_: Exception) {}
             return
         }
         AppLogger.d(
             "Эффекты",
-            "Готовлю EQ/Virtualizer заранее под сессию $sessionId " +
-                "(EQ=${if (_eqEnabled.value) "вкл" else "выкл"}, 3D=${if (_spatialAudio.value) "вкл" else "выкл"})"
+            "Готовлю эквалайзер заранее под сессию $sessionId " +
+                "(EQ=${if (_eqEnabled.value) "вкл" else "выкл"}; 3D-эффект удалён — Virtualizer ломал системную громкость); " +
+                deviceAudioSnapshot()
         )
         releasePendingEffects()
         try {
@@ -444,57 +455,46 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         } catch (_: Exception) {
             pendingEqualizer = null
         }
-        try {
-            pendingVirtualizer = android.media.audiofx.Virtualizer(0, sessionId).apply {
-                enabled = _spatialAudio.value
-            }
-        } catch (_: Exception) {
-            pendingVirtualizer = null
-        }
         // Pre-Amp больше НЕ эффект: усиление живёт множителем громкости,
         // как в прошлой версии (см. currentUserVolumePair).
         pendingEqSessionId = sessionId
     }
 
     /**
-     * Кроссфейд завершён: поднимаем заранее подготовленную пару эффектов и
-     * освобождаем пару исходящей сессии. К этому моменту исходящий плеер уже
-     * released — AudioEffect-объекты меняются в тихой точке, без артефактов
+     * Кроссфейд завершён: поднимаем заранее подготовленный эквалайзер и
+     * освобождаем эквалайзер исходящей сессии. К этому моменту исходящий плеер уже
+     * released — AudioEffect-объект меняется в тихой точке, без артефактов
      * в эффект-чейне (именно они давали «испорченный» звук после перехода).
      */
     private fun commitPreparedEffects() {
         val fromSession = eqSessionId
         val toSession = pendingEqSessionId
         try { androidEqualizer?.release() } catch (_: Exception) {}
-        try { androidVirtualizer?.release() } catch (_: Exception) {}
         androidEqualizer = pendingEqualizer
-        androidVirtualizer = pendingVirtualizer
         eqSessionId = pendingEqSessionId
         pendingEqualizer = null
-        pendingVirtualizer = null
         pendingEqSessionId = -1
         // Переприменяем настройки: пока шёл кроссфейд, пользователь мог менять EQ.
         applyEqToPlayer()
         try { androidEqualizer?.enabled = _eqEnabled.value } catch (_: Exception) {}
-        try { androidVirtualizer?.enabled = _spatialAudio.value } catch (_: Exception) {}
         // ВАЖНО ДЛЯ РАЗБОРА «изменившегося звука после перехода»: эта запись
-        // фиксирует смену сессии/состояния эффектов сразу после кроссфейда.
+        // фиксирует смену сессии/состояния эффектов и громкость устройства
+        // сразу после кроссфейда.
         AppLogger.event(
             "Эффекты",
-            "Кроссфейд завершён: подмена пары эффектов в тихой точке " +
-                "(сессия $fromSession → $toSession, EQ=${if (_eqEnabled.value) "вкл" else "выкл"}, " +
-                "3D=${if (_spatialAudio.value) "вкл" else "выкл"}) — смена звучания должна совпадать с этой записью"
+            "Кроссфейд завершён: подмена эквалайзера в тихой точке " +
+                "(сессия $fromSession → $toSession, EQ=${if (_eqEnabled.value) "вкл" else "выкл"}); " +
+                deviceAudioSnapshot() + " — если звучание изменилось, сопоставьте с этой записью"
         )
     }
 
     private fun attachEqualizerToSession(sessionId: Int) {
-        // Эффекты уже висят на этой сессии — просто переприменяем уровни:
+        // Эквалайзер уже висит на этой сессии — просто переприменяем уровни:
         // пересоздание посреди кроссфейда звучало бы как «сброс на базовые настройки».
         if (androidEqualizer != null && eqSessionId == sessionId) {
-            AppLogger.d("Эффекты", "Сессия $sessionId та же — переприменены уровни EQ/3D, новые объекты не создаются")
+            AppLogger.d("Эффекты", "Сессия $sessionId та же — переприменены уровни EQ, новые объекты не создаются")
             applyEqToPlayer()
             try { androidEqualizer?.enabled = _eqEnabled.value } catch (_: Exception) {}
-            try { androidVirtualizer?.enabled = _spatialAudio.value } catch (_: Exception) {}
             releasePendingEffects()
             return
         }
@@ -503,9 +503,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val oldSession = eqSessionId
         releasePendingEffects()
         androidEqualizer?.release()
-        androidVirtualizer?.release()
         androidEqualizer = null
-        androidVirtualizer = null
 
         try {
             androidEqualizer = android.media.audiofx.Equalizer(0, sessionId).apply {
@@ -514,20 +512,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             applyEqToPlayer()
         } catch (_: Exception) {}
 
-        try {
-            androidVirtualizer = android.media.audiofx.Virtualizer(0, sessionId).apply {
-                enabled = _spatialAudio.value
-            }
-        } catch (_: Exception) {}
-
         eqSessionId = sessionId
         // Подробная запись состояния цепи: пользователь разбирается, почему после
-        // перехода «меняется звук» — теперь прикрепление эффектов видно в логах.
+        // перехода «меняется звук» — теперь прикрепление эквалайзера и громкость
+        // устройства видны в логах.
         AppLogger.event(
             "Эффекты",
-            "Цепь эффектов прикреплена к сессии $sessionId (была $oldSession): " +
-                "EQ=${if (_eqEnabled.value) "вкл" else "выкл"}, 3D=${if (_spatialAudio.value) "вкл" else "выкл"}, " +
-                "полосы=" + _eqGains.value.joinToString(" ") { "%.1f".format(it) }
+            "Эквалайзер прикреплён к сессии $sessionId (была $oldSession): " +
+                "EQ=${if (_eqEnabled.value) "вкл" else "выкл"}, " +
+                "полосы=" + _eqGains.value.joinToString(" ") { "%.1f".format(it) } + "; " +
+                deviceAudioSnapshot()
         )
     }
 
@@ -1600,7 +1594,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     try { newMaster.setOnCompletionListener { onSongComplete() } } catch (_: Exception) {}
                     try { newMaster.isLooping = (_settings.value.repeatMode == RepeatMode.ONE) } catch (_: Exception) {}
                     val swappedSession = try { newMaster.audioSessionId } catch (_: Exception) { -1 }
-                    AppLogger.d("Эффекты", "Мастер сменился после кроссфейда: активная сессия $swappedSession")
+                    AppLogger.event(
+                        "Эффекты",
+                        "Мастер сменился после кроссфейда: активная сессия $swappedSession; " +
+                            "EQ=${if (_eqEnabled.value) "вкл" else "выкл"}; 3D-эффект удалён; " +
+                            deviceAudioSnapshot() + " — если звучание изменилось, сопоставьте с этой записью"
+                    )
                 }
                 // Attach equalizer effects to the new MediaPlayer's audio session
                 try { attachEqualizerToSession(prepared.audioSessionId) } catch (_: Exception) {}
@@ -2072,8 +2071,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         prefs.saveVolume(_volume.value)
         AppLogger.eventThrottled("volume", 400L, "Громкость") {
             val (l, r) = currentUserVolumePair()
-            "Громкость: %d%% → L=%.3f R=%.3f, preamp %.1f дБ (источник: MusicViewModel.currentUserVolumePair)"
-                .format((_volume.value * 100).toInt(), l, r, _preampGain.value)
+            "Громкость приложения: %d%% → L=%.3f R=%.3f, preamp %.1f дБ; %s " +
+                "(метод: MusicViewModel.setVolume → currentUserVolumePair)"
+                .format((_volume.value * 100).toInt(), l, r, _preampGain.value, deviceAudioSnapshot())
         }
         applyVolumeWithBalance()
     }
@@ -2879,7 +2879,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         transitionCtrl.release()
         dualEngine.release()
         try { androidEqualizer?.release() } catch (_: Exception) {}
-        try { androidVirtualizer?.release() } catch (_: Exception) {}
         releasePendingEffects()
         try { getApplication<Application>().unbindService(serviceConnection) } catch (e: Exception) {}
     }

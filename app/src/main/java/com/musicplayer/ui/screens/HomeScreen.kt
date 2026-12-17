@@ -72,6 +72,7 @@ import com.musicplayer.ui.components.OptimizedAlbumArt
 import com.musicplayer.R
 import com.musicplayer.data.InterfaceStyle
 import com.musicplayer.data.Song
+import com.musicplayer.data.log.AppLogger
 import com.musicplayer.data.sortedForOrder
 import com.musicplayer.ui.components.AutoScrollingText
 import com.musicplayer.ui.components.PlayingEqIcon
@@ -217,6 +218,13 @@ fun HomeScreen(
     onSongClick: (Song) -> Unit,
     onSettingsClick: () -> Unit,
 ) {
+    LaunchedEffect(Unit) {
+        AppLogger.ui(
+            "Медиатека",
+            "список треков, поиск, выбор, верхняя панель с кнопкой сортировки у «⋮»",
+            "HomeScreen"
+        )
+    }
     val c = MaterialTheme.colorScheme
     val songs           by viewModel.songs.collectAsState()
     val currentSong     by viewModel.currentSong.collectAsState()
@@ -283,17 +291,32 @@ fun HomeScreen(
     }
 
     val sortedSongs = remember(songs, settings.sortOrder) {
-        songs.sortedForOrder(
-            settings.sortOrder,
-            titleKey  = { it.title.lowercase() },
-            artistKey = { it.artist.lowercase() }
-        )
+        AppLogger.measure("Интерфейс", "Сортировка медиатеки (${settings.sortOrder})") {
+            songs.sortedForOrder(
+                settings.sortOrder,
+                titleKey  = { it.title.lowercase() },
+                artistKey = { it.artist.lowercase() }
+            )
+        }
     }
 
+    /** Какое аудио-разрешение сейчас запрошено — для записи результата в журнал. */
+    var lastAudioPermission by remember { mutableStateOf("") }
+
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        AppLogger.permission(
+            lastAudioPermission.ifBlank { "аудио (READ_MEDIA_AUDIO/READ_EXTERNAL_STORAGE)" },
+            granted,
+            "доступ к музыке для сканирования — метод: HomeScreen.permissionLauncher"
+        )
         if (granted) viewModel.scanAndAddAllMusic {}
     }
     val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        AppLogger.event(
+            "Разрешения",
+            "Выбор файла через SAF (OpenDocument): ${if (uri != null) "файл выбран — доступ получен" else "отменено"} " +
+                "— метод: HomeScreen.fileLauncher"
+        )
         uri?.let { viewModel.addSongFromUri(it) }
     }
 
@@ -348,6 +371,11 @@ fun HomeScreen(
     ) { result ->
         val songs = pendingDeviceDelete
         pendingDeviceDelete = emptyList()
+        AppLogger.permission(
+            "DELETE_MEDIA",
+            result.resultCode == Activity.RESULT_OK,
+            "системное подтверждение удаления треков с устройства — метод: HomeScreen.deviceDeleteLauncher"
+        )
         if (result.resultCode == Activity.RESULT_OK && songs.isNotEmpty()) {
             // Файлы удалены системой — чистим библиотеку и добираем file://-хвосты.
             finishAfterSystemDelete(songs)
@@ -361,6 +389,11 @@ fun HomeScreen(
     ) { granted ->
         val songs = pendingDeviceDelete
         pendingDeviceDelete = emptyList()
+        AppLogger.permission(
+            "WRITE_EXTERNAL_STORAGE",
+            granted,
+            "изменение хранилища для удаления треков (Android ≤9) — метод: HomeScreen.writePermissionLauncher"
+        )
         if (granted && songs.isNotEmpty()) {
             runLegacyDeviceDelete(songs)
         } else {
@@ -414,6 +447,10 @@ fun HomeScreen(
     fun startDeviceDelete(songs: List<Song>) {
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
             pendingDeviceDelete = songs
+            AppLogger.event(
+                "Разрешения",
+                "Запрашиваю WRITE_EXTERNAL_STORAGE для удаления треков (Android ≤9) — метод: HomeScreen.startDeviceDelete"
+            )
             writePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
             runDeviceDeleteSteps(songs, skipMedia = false)
@@ -423,7 +460,9 @@ fun HomeScreen(
     // Поиск (см. SongSearch.kt): ищем по тому, что реально видно в списке (переименованные
     // названия/исполнители) и по оригинальным тегам; результаты — по релевантности.
     val searchIndex = remember(sortedSongs, customTitleMap, customArtistMap) {
-        buildSongSearchIndex(sortedSongs, customTitleMap, customArtistMap)
+        AppLogger.measure("Интерфейс", "Поисковый индекс медиатеки (${sortedSongs.size} треков)") {
+            buildSongSearchIndex(sortedSongs, customTitleMap, customArtistMap)
+        }
     }
     val filteredSongs by remember(sortedSongs, searchIndex, searchQuery) {
         derivedStateOf { searchSongs(sortedSongs, searchIndex, searchQuery) }
@@ -488,10 +527,16 @@ fun HomeScreen(
                     onSortChange     = { viewModel.updateSettings(settings.copy(sortOrder = it)) },
                     onScanMusic      = {
                         showMenu = false
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU)
-                            permissionLauncher.launch(android.Manifest.permission.READ_MEDIA_AUDIO)
+                        val permission = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU)
+                            android.Manifest.permission.READ_MEDIA_AUDIO
                         else
-                            permissionLauncher.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                            android.Manifest.permission.READ_EXTERNAL_STORAGE
+                        lastAudioPermission = permission
+                        AppLogger.event(
+                            "Разрешения",
+                            "Запрашиваю $permission для сканирования музыки — метод: HomeScreen.onScanMusic"
+                        )
+                        permissionLauncher.launch(permission)
                     },
                     onSettings       = { showMenu = false; onSettingsClick() }
                 )
@@ -502,10 +547,16 @@ fun HomeScreen(
             EmptyState(
                 onAdd  = { fileLauncher.launch(arrayOf("audio/*")) },
                 onScan = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
-                        permissionLauncher.launch(Manifest.permission.READ_MEDIA_AUDIO)
+                    val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                        Manifest.permission.READ_MEDIA_AUDIO
                     else
-                        permissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+                        Manifest.permission.READ_EXTERNAL_STORAGE
+                    lastAudioPermission = permission
+                    AppLogger.event(
+                        "Разрешения",
+                        "Запрашиваю $permission для сканирования музыки (пустая медиатека) — метод: HomeScreen.EmptyState.onScan"
+                    )
+                    permissionLauncher.launch(permission)
                 },
                 modifier = Modifier.fillMaxSize().padding(padding)
             )
@@ -1996,6 +2047,15 @@ fun HomeTopBar(
 ) {
     val font = LocalAppFontFamily.current
     val scheme = MaterialTheme.colorScheme
+    LaunchedEffect(topBar) {
+        AppLogger.ui(
+            "Верхняя панель медиатеки",
+            "заголовок «${topBar.titleText.ifBlank { "Моя медиатека" }}», " +
+                "счётчик треков ${if (topBar.showSongCount) "показан" else "скрыт"}, " +
+                "кнопка сортировки у «⋮»",
+            "HomeTopBar"
+        )
+    }
     val mode = when {
         isSelectionMode -> HomeTopBarMode.Selection
         isSearching -> HomeTopBarMode.Search
@@ -2161,11 +2221,14 @@ fun HomeTopBar(
                                     .fillMaxWidth()
                                     .height(subtitleHeight * expandedFraction)
                                     .clipToBounds()
-                                    .padding(horizontal = 16.dp)
+                                    .padding(start = 16.dp, end = 4.dp)
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    // Счётчик без weight(1f): кнопка сортировки стоит
-                                    // ВПЛОТНУЮ после надписи «N трека», а не у правого края.
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    // Счётчик занимает всё свободное место, а кнопка
+                                    // сортировки стоит У ПРАВОГО КРАЯ — ровно под «⋮».
                                     Text(
                                         "${topBar.songCountPrefix}$sortedSongsCount ${pluralTracks(sortedSongsCount)}",
                                         style = MaterialTheme.typography.labelLarge,
@@ -2173,12 +2236,21 @@ fun HomeTopBar(
                                         color = scheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.graphicsLayer { alpha = expandedFraction }
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .graphicsLayer { alpha = expandedFraction }
                                     )
                                     var sortMenuOpen by remember { mutableStateOf(false) }
                                     Box {
                                         IconButton(
-                                            onClick = { sortMenuOpen = true },
+                                            onClick = {
+                                                AppLogger.event(
+                                                    "Интерфейс",
+                                                    "Нажата кнопка сортировки (правый край под «⋮») — " +
+                                                        "метод: HomeTopBar.sortButton"
+                                                )
+                                                sortMenuOpen = true
+                                            },
                                             modifier = Modifier.size(32.dp)
                                         ) {
                                             Icon(
