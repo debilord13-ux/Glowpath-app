@@ -546,7 +546,10 @@ fun MusicPlayerApp(
                     miniArtworkBounds = miniArtworkBounds,
                     onBack       = { navController.popBackStack() },
                     onLyricsClick = { navController.navigate("lyrics") },
-                    onEditLyricsClick = { navController.navigate("lyrics_editor") }
+                    onEditLyricsClick = { navController.navigate("lyrics_editor") },
+                    // Экспериментальный переключатель «Эквалайзер на весь экран» ВКЛ:
+                    // эквалайзер из плеера открывается НОВЫМ полноэкранным меню.
+                    onOpenEqualizer = { navController.navigate("equalizer") }
                 )
             }
 
@@ -585,8 +588,7 @@ fun MusicPlayerApp(
                     onStatsClick       = { navController.navigate("stats") },
                     onTopBarClick      = { navController.navigate("topbar_settings") },
                     onFontClick        = { navController.navigate("font_settings") },
-                    onAboutClick       = { navController.navigate("about") },
-                    onEqualizerClick   = { navController.navigate("equalizer") }
+                    onAboutClick       = { navController.navigate("about") }
                 )
             }
 

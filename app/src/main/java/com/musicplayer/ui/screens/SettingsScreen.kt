@@ -130,8 +130,7 @@ fun SettingsScreen(
     onStatsClick: () -> Unit = {},
     onTopBarClick: () -> Unit = {},
     onFontClick: () -> Unit = {},
-    onAboutClick: () -> Unit = {},
-    onEqualizerClick: () -> Unit = {}
+    onAboutClick: () -> Unit = {}
 ) {
     LaunchedEffect(Unit) {
         AppLogger.ui(
@@ -242,7 +241,8 @@ fun SettingsScreen(
                     onSort = { showSortSheet = true },
                     onWavySeekBar = { viewModel.updateSettings(settings.copy(useWavySeekBar = !settings.useWavySeekBar)) },
                     onColoredButtons = { viewModel.updateSettings(settings.copy(coloredPlayerButtons = !settings.coloredPlayerButtons)) },
-                    onEqualizer = onEqualizerClick
+                    onEqualizerToggle = { viewModel.updateSettings(settings.copy(equalizerFullscreen = !settings.equalizerFullscreen)) },
+                    equalizerFullscreen = settings.equalizerFullscreen
                 )
             }
 
@@ -333,16 +333,20 @@ fun SettingsScreen(
                     }
                 )
                 SettingsGroupDivider()
-                // НОВАЯ КНОПКА-ПЕРЕКЛЮЧАТЕЛЬ вместо старого тумблера «Компактный
-                // эквалайзер»: компактная раскладка теперь единственная (по умолчанию),
-                // а эта кнопка открывает эквалайзер КАК ПОЛНОЭКРАННОЕ МЕНЮ —
-                // на весь экран и всю ширину, с умеренными кнопками.
-                SettingsNavigationItem(
+                // ЭКСПЕРИМЕНТАЛЬНЫЙ ПЕРЕКЛЮЧАТЕЛЬ «Эквалайзер на весь экран»:
+                // ВКЛ — эквалайзер из плеера открывается НОВЫМ полноэкранным меню
+                // (вся ширина и вся высота, без прокрутки), ВЫКЛ — компактной шторкой.
+                SettingsSwitchItem(
                     icon = Icons.Rounded.Equalizer,
                     iconBg = MaterialTheme.colorScheme.secondary,
                     title = "Эквалайзер на весь экран",
-                    subtitle = "Полноэкранное меню: полосы, пресеты, preamp и баланс на всю ширину — без громоздких кнопок",
-                    onClick = onEqualizerClick
+                    subtitle = if (settings.equalizerFullscreen) {
+                        "Экспериментально: включён — эквалайзер из плеера открывается во весь экран, без прокрутки"
+                    } else {
+                        "Экспериментально: выключен — эквалайзер открывается компактной шторкой"
+                    },
+                    checked = settings.equalizerFullscreen,
+                    onCheckedChange = { viewModel.updateSettings(settings.copy(equalizerFullscreen = it)) }
                 )
                 SettingsGroupDivider()
                 SettingsSortItem(
@@ -613,7 +617,8 @@ private fun SettingsSearchResults(
     onSort: () -> Unit,
     onWavySeekBar: () -> Unit,
     onColoredButtons: () -> Unit,
-    onEqualizer: () -> Unit
+    onEqualizerToggle: () -> Unit,
+    equalizerFullscreen: Boolean
 ) {
     val colors = MaterialTheme.colorScheme
     val entries = listOf(
@@ -622,7 +627,14 @@ private fun SettingsSearchResults(
         Triple("Верхняя панель", "Стиль, фон и поведение шапки", Icons.Rounded.Tune) to onTopBar,
         Triple("Анимации", "Плавность и поведение элементов", Icons.Rounded.AutoAwesome) to onAnimations,
         Triple("Переходы", "Кроссфейд и смена треков", Icons.Rounded.SwapHoriz) to onTransitions,
-        Triple("Эквалайзер", "Полноэкранное меню: полосы, пресеты, preamp и баланс — компактная раскладка", Icons.Rounded.Equalizer) to onEqualizer,
+        Triple(
+            "Эквалайзер на весь экран",
+            if (equalizerFullscreen)
+                "Экспериментально: включён — эквалайзер из плеера открывается во весь экран"
+            else
+                "Экспериментально: выключен — эквалайзер открывается компактной шторкой (нажми, чтобы переключить)",
+            Icons.Rounded.Equalizer
+        ) to onEqualizerToggle,
         Triple("Сортировка", "Название, исполнитель, альбом, длительность и дата добавления", Icons.Rounded.Sort) to onSort,
         Triple("Волнистый ползунок", "Анимированный seek bar в плеере", Icons.Rounded.ShowChart) to onWavySeekBar,
         Triple("Кнопки в цвет трека", "Раскраска кнопок плеера под обложку", Icons.Rounded.Colorize) to onColoredButtons,

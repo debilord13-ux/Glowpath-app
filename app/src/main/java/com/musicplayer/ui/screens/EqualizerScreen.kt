@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
@@ -64,12 +65,15 @@ val EQ_PRESETS = listOf(
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Equalizer Screen (полноэкранное меню; открытие — из настроек «Эквалайзер на весь экран»)
+// Equalizer Screen (НОВОЕ полноэкранное меню — экспериментальный переключатель
+// «Эквалайзер на весь экран» в настройках: ВКЛ → эквалайзер из плеера открывается
+// этим меню, ВЫКЛ → компактной шторкой)
 //
-// СТАРАЯ ПРОКРУЧИВАЕМАЯ РАСЛАДКА УДАЛЕНА: по умолчанию и без вариантов
-// используется компактная раскладка без прокрутки. Кнопки умеренные
-// (полосы 120–200 дп), а всё свободное место остаётся воздухом снизу —
-// интерфейс на всю ширину экрана, но не «громоздкий».
+// ВЫСОТА — ВСЕГДА ПОЛНАЯ, БЕЗ ПРОКРУТКИ: полосы частот растягиваются на весь
+// остаток экрана (weight), остальные блоки (пресеты, preamp/баланс, кнопки)
+// остаются умеренными — всё помещается на один экран, ничего не «перелистывается».
+// Только на очень низких экранах (ландшафт) включается аварийная прокрутка,
+// чтобы кнопки внизу не обрезались.
 // ─────────────────────────────────────────────────────────────────────────────
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -83,8 +87,8 @@ fun EqualizerScreen(
     LaunchedEffect(Unit) {
         AppLogger.ui(
             "Эквалайзер",
-            "полноэкранное меню: 10 полос частот (умеренные кнопки, воздух снизу), пресеты, preamp, баланс; " +
-                "старая прокручиваемая раскладка удалена — компактная по умолчанию; 3D и чип «Стерео» убраны",
+            "полноэкранное меню (экспериментальный переключатель ВКЛ): полосы растягиваются " +
+                "на всю высоту экрана без прокрутки, пресеты, preamp, баланс; 3D и чип «Стерео» убраны",
             "EqualizerScreen"
         )
     }
@@ -151,6 +155,7 @@ fun EqualizerScreen(
             .fillMaxSize()
             .background(c.bgDeep)
             .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
         Row(
             modifier = Modifier
@@ -192,45 +197,44 @@ fun EqualizerScreen(
         }
 
         BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-            // Компактная раскладка БЕЗ прокрутки — единственная (старая прокручиваемая удалена).
-            // Полосы умеренной высоты (120–200 дп), чтобы кнопки не выглядели громоздкими:
-            // весь остаток экрана остаётся воздухом снизу (Spacer weight), а не растягивает
-            // элементы на всю высоту.
-            val bandHeight = (maxHeight * 0.26f).coerceIn(120.dp, 200.dp)
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                EqualizerUnifiedBody(
-                    gains = gains,
-                    enabled = enabled,
-                    bandsFillHeight = false,
-                    bandSliderHeight = bandHeight,
-                    onGainChange = onGainChange,
-                    preampGain = preampGain,
-                    audioBalance = audioBalance,
-                    onPreampChange = onPreampChange,
-                    onBalanceChange = onBalanceChange,
-                    selectedPresetName = selectedPreset.name,
-                    onApplyPreset = { preset -> applyPreset(preset) },
-                    onReset = onReset,
-                    onSave = onSave,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                // Воздух снизу: лучше свободное место, чем растянутые кнопки.
-                Spacer(Modifier.weight(1f))
-            }
+            // ВЫСОТА ВСЕГДА ПОЛНАЯ, БЕЗ ПРОКРУТКИ: полосы частот растягиваются
+            // на весь остаток экрана через weight — меню занимает всю высоту,
+            // при этом кнопки не раздуваются (растёт только дорожка полос).
+            // Всё гарантированно помещается: weight сам подгоняет полосы под экран.
+            //
+            // Аварийный случай — очень низкий экран (ландшафт/сплит-скрин):
+            // фиксированные блоки не помещаются, поэтому включаем прокрутку
+            // с полосами обычной высоты — иначе кнопки внизу обрезались бы.
+            val cramped = maxHeight < 480.dp
+            EqualizerUnifiedBody(
+                gains = gains,
+                enabled = enabled,
+                bandsFillHeight = !cramped,
+                bandSliderHeight = if (cramped) 140.dp else 0.dp,
+                onGainChange = onGainChange,
+                preampGain = preampGain,
+                audioBalance = audioBalance,
+                onPreampChange = onPreampChange,
+                onBalanceChange = onBalanceChange,
+                selectedPresetName = selectedPreset.name,
+                onApplyPreset = { preset -> applyPreset(preset) },
+                onReset = onReset,
+                onSave = onSave,
+                modifier = if (cramped)
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                else
+                    Modifier.fillMaxSize(),
+            )
         }
     }
 }
 
 /**
- * Единая раскладка эквалайзера — используется и в полноэкранном меню, и в
- * шторке из карточки песни (компактная раскладка — единственная, старая
- * прокручиваемая удалена).
+ * Единая раскладка эквалайзера — используется и в полноэкранном меню
+ * (экспериментальный переключатель ВКЛ), и в шторке из карточки песни (ВЫКЛ).
  *
- * Порядок блоков: полосы частот → пресеты → предусиление/баланс →
- * сброс/сохранение → профиль.
+ * Порядок блоков: полосы частот (растягиваются на весь остаток высоты,
+ * без прокрутки) → пресеты → предусиление/баланс → сброс/сохранение → профиль.
  */
 @Composable
 private fun EqualizerUnifiedBody(
@@ -261,12 +265,17 @@ private fun EqualizerUnifiedBody(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
+                    .weight(1f)
+                    // Страховка: даже в вырожденном случае (экран/шторка ниже
+                    // минимума) карточка полос не наедет на блоки ниже.
+                    .clipToBounds(),
             ) {
                 BoxWithConstraints(Modifier.fillMaxSize()) {
                     // «Накладные расходы» полосы: значение dB сверху, подпись
-                    // частоты снизу, паддинги карточки.
-                    val trackHeight = (maxHeight - 66.dp).coerceAtLeast(150.dp)
+                    // частоты снизу, паддинги карточки (~72 дп). Полосы растягиваются
+                    // на весь остаток высоты — во всю высоту экрана/шторки, без прокрутки.
+                    // Пол 110 дп — аварийный минимум, чтобы рычажки не сплющились в ноль.
+                    val trackHeight = (maxHeight - 72.dp).coerceAtLeast(110.dp)
                     EqBandSliders(
                         gains = gains,
                         enabled = enabled,
@@ -629,7 +638,8 @@ fun EqualizerSheetContent(
     LaunchedEffect(Unit) {
         AppLogger.ui(
             "Эквалайзер (шторка)",
-            "компактная раскладка (единственная, старая прокручиваемая удалена): полосы, пресеты, preamp, баланс; 3D и чип «Стерео» убраны",
+            "компактная раскладка (переключатель «Эквалайзер на весь экран» ВЫКЛ): полосы растягиваются " +
+                "на всю высоту шторки без прокрутки, пресеты, preamp, баланс; 3D и чип «Стерео» убраны",
             "EqualizerSheetContent"
         )
     }

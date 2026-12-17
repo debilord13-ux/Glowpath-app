@@ -501,6 +501,8 @@ object AppLogger {
         i(SELF_TAG, "Журнал очищен пользователем")
     }
 
-    /** Минимальная пауза между снимками журнала для UI (мс). */
-    private const val EMIT_DEBOUNCE_MS = 120L
+    private companion object {
+        /** Минимальная пауза между снимками журнала для UI (мс). */
+        const val EMIT_DEBOUNCE_MS = 120L
+    }
 }

@@ -94,7 +94,10 @@ fun PlayerScreen(
     miniPlayerBounds: Rect? = null,
     miniArtworkBounds: Rect? = null,
     onLyricsClick: () -> Unit = {},
-    onEditLyricsClick: () -> Unit = {}
+    onEditLyricsClick: () -> Unit = {},
+    // Открытие ЭКСПЕРИМЕНТАЛЬНОГО полноэкранного меню эквалайзера (когда
+    // переключатель «Эквалайзер на весь экран» включён в настройках).
+    onOpenEqualizer: () -> Unit = {}
 ) {
     LaunchedEffect(Unit) {
         AppLogger.ui(
@@ -359,7 +362,8 @@ fun PlayerScreen(
             onVolumeChange = { viewModel.setVolume(it) }, onSpeedChange = { viewModel.setPlaybackSpeed(it) },
             onSetRingtone = { song?.let { setAsRingtone(context, it.uri) }; showTrackSettings = false },
             onDismiss = { showTrackSettings = false },
-            onEditLyrics = { showTrackSettings = false; onEditLyricsClick() }
+            onEditLyrics = { showTrackSettings = false; onEditLyricsClick() },
+            onOpenFullscreenEqualizer = { showTrackSettings = false; onOpenEqualizer() }
         )
     }
 }
@@ -930,7 +934,10 @@ fun TrackSettingsOverlay(
     visible: Boolean, volume: Float, playbackSpeed: Float, song: com.musicplayer.data.Song?,
     viewModel: MusicViewModel,
     onVolumeChange: (Float) -> Unit, onSpeedChange: (Float) -> Unit, onSetRingtone: () -> Unit, onDismiss: () -> Unit,
-    onEditLyrics: () -> Unit = {}
+    onEditLyrics: () -> Unit = {},
+    // Открывает НОВОЕ полноэкранное меню эквалайзера (экспериментальный
+    // переключатель «Эквалайзер на весь экран» включён).
+    onOpenFullscreenEqualizer: () -> Unit = {}
 ) {
     val c    = MaterialTheme.colorScheme
     val font = LocalAppFontFamily.current
@@ -1073,7 +1080,26 @@ fun TrackSettingsOverlay(
                         if (song != null) {
                             add(SheetAction(Icons.Rounded.Lyrics, "Редактор текста", "Тайминги строк и слов вручную") { onEditLyrics() })
                         }
-                        add(SheetAction(Icons.Rounded.Equalizer, "Эквалайзер", "Пресеты, полосы частот, preamp и баланс") { showEqualizerSheet = true })
+                        add(SheetAction(
+                            Icons.Rounded.Equalizer,
+                            "Эквалайзер",
+                            if (settings.equalizerFullscreen)
+                                "Полноэкранное меню: полосы, пресеты, preamp и баланс"
+                            else
+                                "Пресеты, полосы частот, preamp и баланс"
+                        ) {
+                            if (settings.equalizerFullscreen) {
+                                AppLogger.ui(
+                                    "Эквалайзер",
+                                    "экспериментальный переключатель «на весь экран» ВКЛ: открываю полноэкранное меню — " +
+                                        "вся ширина и высота, без прокрутки",
+                                    "TrackSettingsOverlay"
+                                )
+                                onOpenFullscreenEqualizer()
+                            } else {
+                                showEqualizerSheet = true
+                            }
+                        })
                         add(SheetAction(Icons.Rounded.AddAlert, "Поставить на звонок", "Сделать этот трек мелодией входящего вызова") { onSetRingtone() })
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
