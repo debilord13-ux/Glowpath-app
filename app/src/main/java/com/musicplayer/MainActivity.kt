@@ -585,7 +585,8 @@ fun MusicPlayerApp(
                     onStatsClick       = { navController.navigate("stats") },
                     onTopBarClick      = { navController.navigate("topbar_settings") },
                     onFontClick        = { navController.navigate("font_settings") },
-                    onAboutClick       = { navController.navigate("about") }
+                    onAboutClick       = { navController.navigate("about") },
+                    onEqualizerClick   = { navController.navigate("equalizer") }
                 )
             }
 
@@ -624,7 +625,7 @@ fun MusicPlayerApp(
             }
 
             composable("equalizer", enterTransition = { AnimationsApplier.screenEnter(settings.screenTransitionAnim, settings.animParams) }, exitTransition = { AnimationsApplier.screenExit(settings.screenTransitionAnim, settings.animParams) }, popEnterTransition = { AnimationsApplier.screenPopEnter(settings.screenTransitionAnim, settings.animParams) }, popExitTransition = { AnimationsApplier.screenPopExit(settings.screenTransitionAnim, settings.animParams) }) {
-                EqualizerScreen(viewModel = viewModel, compact = settings.compactEqualizer, onBack = { navController.popBackStack() })
+                EqualizerScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
             }
 
             composable("stats", enterTransition = { AnimationsApplier.screenEnter(settings.screenTransitionAnim, settings.animParams) }, exitTransition = { AnimationsApplier.screenExit(settings.screenTransitionAnim, settings.animParams) }, popEnterTransition = { AnimationsApplier.screenPopEnter(settings.screenTransitionAnim, settings.animParams) }, popExitTransition = { AnimationsApplier.screenPopExit(settings.screenTransitionAnim, settings.animParams) }) {

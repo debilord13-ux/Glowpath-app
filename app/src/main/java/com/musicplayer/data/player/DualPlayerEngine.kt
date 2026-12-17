@@ -66,6 +66,18 @@ class DualPlayerEngine(private val context: Context) {
     @Volatile private var nextPrepared: Boolean = false
 
     /**
+     * Временный множитель громкости (0..1) поверх пользовательской: таймер сна
+     * (затухание), восстановление после аудиофокуса. Раньше ViewModel применяла
+     * его НАПРЯМУЮ через mediaPlayer.setVolume — это был ВТОРОЙ независимый
+     * писатель громкости, который перебивал огибающую движка: громкость
+     * «скакнула и вернулась» (или осталась скачком), потому что два источника
+     * писали в один и тот же плеер несогласованные значения. Теперь множитель
+     * живёт здесь и входит в ЕДИНУЮ формулу applyVolume — что бы ни происходило
+     * (фейд, кроссфейд, duck), окончательную громкость считает только движок.
+     */
+    @Volatile private var playbackFraction: Float = 1f
+
+    /**
      * Огибающая громкости мастера (0..1) поверх пользовательской громкости.
      * Служит для быстрых РУЧНЫХ фейдов (затухание старой песни перед переключением
      * и плавный старт новой): ViewModel двигает только её, не трогая userVolume/duck.
@@ -133,6 +145,19 @@ class DualPlayerEngine(private val context: Context) {
             playerA?.let { applyVolume(it, masterEnvelope) }
         }
     }
+
+    /** Временный множитель громкости (сон/фокус) — единый путь через движок.
+     *  Во время кроссфейда шаги фейда сами подхватят новое значение на своей
+     *  следующей итерации (16 мс), поэтому рассинхрона не бывает. */
+    fun setPlaybackFraction(fraction: Float) {
+        playbackFraction = fraction.coerceIn(0f, 1f)
+        if (!transitionRunning) {
+            playerA?.let { applyVolume(it, masterEnvelope) }
+        }
+    }
+
+    /** Текущий временный множитель (для диагностики в журнале). */
+    fun currentPlaybackFraction(): Float = playbackFraction
 
     /** Общий множитель приглушения (0..1), действует на оба плеера мгновенно. */
     fun setDuckFactor(factor: Float) {
@@ -277,11 +302,13 @@ class DualPlayerEngine(private val context: Context) {
                 val fadeMs = 150L
                 val start = SystemClock.uptimeMillis()
                 // Глушение и release — вне main thread, как в штатном кроссфейде.
+                // Громкость считается ЧЕРЕЗ applyVolume (user×duck×fraction×огибающая):
+                // раньше здесь писали абсолютное значение в обход множителей — при
+                // отмене кроссфейда громкость «скакнула» к полной на миг.
                 withContext(Dispatchers.Default) {
                     while (true) {
                         val t = ((SystemClock.uptimeMillis() - start).toFloat() / fadeMs).coerceIn(0f, 1f)
-                        val v = from * (1f - t)
-                        try { player.setVolume(v, v) } catch (_: Exception) { break }
+                        try { applyVolume(player, from * (1f - t)) } catch (_: Exception) { break }
                         if (t >= 1f) break
                         delay(16)
                     }
@@ -499,8 +526,11 @@ class DualPlayerEngine(private val context: Context) {
         // try/catch: плеер могли освободить из другой ветки (ошибка/восстановление
         // старого плеера) — setVolume на мёртвом плеере кидает IllegalStateException.
         try {
-            val left = (userVolumeL * duckFactor * envelope).coerceIn(0f, 1f)
-            val right = (userVolumeR * duckFactor * envelope).coerceIn(0f, 1f)
+            // ЕДИНАЯ ФОРМУЛА громкости приложения: пользователь × duck × временный
+            // множитель (сон/фокус) × огибающая (фейд/кроссфейд). Единственный
+            // писатель MediaPlayer.setVolume в приложении — этот метод.
+            val left = (userVolumeL * duckFactor * playbackFraction * envelope).coerceIn(0f, 1f)
+            val right = (userVolumeR * duckFactor * playbackFraction * envelope).coerceIn(0f, 1f)
             player.setVolume(left, right)
         } catch (_: Exception) {}
     }

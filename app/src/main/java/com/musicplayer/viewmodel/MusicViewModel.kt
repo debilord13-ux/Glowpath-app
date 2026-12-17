@@ -269,13 +269,20 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val _audioBalance = MutableStateFlow(prefs.loadAudioBalance())
     val audioBalance: StateFlow<Float> = _audioBalance.asStateFlow()
 
-    /** Equalizer Android effect (null if device doesn't support it).
+    /** Equalizer Android effect (null, когда EQ выключен — объект НЕ существует).
      *  3D-эффект (android.media.audiofx.Virtualizer) ПОЛНОСТЬЮ УДАЛЁН: на планшете
      *  (Xiaomi + Dolby Atmos) он перехватывал управление громкостью — музыка играла
      *  громко даже при выключенном звуке устройства и «менялась» на низкой
      *  громкости. Пользователь экспериментально подтвердил: без 3D-переключателя
-     *  громкость чётко следует системной. Звучание теперь идёт напрямую через
-     *  MediaPlayer.setVolume → системный STREAM_MUSIC. */
+     *  громкость чётко следует системной.
+     *
+     *  ПРИНЦИП «ЧИСТОЙ ЦЕПИ» (полное отделение звука от эффектов): объект EQ
+     *  создаётся ТОЛЬКО когда пользователь включил эквалайзер. Раньше даже с
+     *  выключенным EQ объект создавался (enabled=false) на каждой сессии —
+     *  и часть прошивок продолжала прогонять звук через свой обработчик,
+     *  из-за чего звук «менялся» то сам, то после переходов. Теперь при
+     *  выключенном EQ в цепи вообще нет эффектов приложения: звук идёт
+     *  MediaPlayer → системный STREAM_MUSIC, громкость — только системная. */
     private var androidEqualizer: android.media.audiofx.Equalizer? = null
     /** Сессия, к которой привязан эквалайзер. Все плееры (мастер и переходный)
      *  работают в одной сессии — эффект не пересоздаётся посреди кроссфейда
@@ -304,10 +311,34 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun setEqEnabled(enabled: Boolean) {
         _eqEnabled.value = enabled
         prefs.saveEqEnabled(enabled)
-        try { androidEqualizer?.enabled = enabled } catch (_: Exception) {}
+        if (enabled) {
+            // Включили: прикрепляем эффект к ТЕКУЩЕЙ сессии (если плеер уже играет).
+            val sid = try { mediaPlayer?.audioSessionId } catch (_: Exception) { -1 }
+            if (sid != null && sid > 0) {
+                attachEqualizerToSession(sid)
+            } else {
+                AppLogger.d("Эффекты", "EQ включён: плеер не играет — эффект будет прикреплён при старте следующего трека")
+            }
+        } else {
+            // ВЫключили: эффект освобождается ПОЛНОСТЬЮ, а не просто disabled.
+            // Почему это важно: объект Equalizer, висящий в цепи даже выключенным,
+            // заставляет часть прошивок (Xiaomi + Dolby Atmos) держать обработку
+            // включённой — громкость «не совсем» следует системной. Полное
+            // освобождение оставляет в аудио-цепи ТОЛЬКО MediaPlayer → STREAM_MUSIC:
+            // ровно то состояние, которое пользователь проверил как «громкость чёткая».
+            try { androidEqualizer?.release() } catch (_: Exception) {}
+            androidEqualizer = null
+            eqSessionId = -1
+            releasePendingEffects()
+            AppLogger.event(
+                "Эффекты",
+                "EQ выключен: эффект-объект освобождён ПОЛНОСТЬЮ — в аудио-цепи не осталось " +
+                    "эффектов приложения; " + deviceAudioSnapshot()
+            )
+        }
         AppLogger.event(
             "Эквалайзер",
-            "Эквалайзер ${if (enabled) "включён" else "выключен"} (эффект EQ: enabled=$enabled, сессия $eqSessionId)"
+            "Эквалайзер ${if (enabled) "включён" else "выключен"} (эффект EQ: ${if (enabled) "прикреплён к сессии $eqSessionId" else "объект не существует — цепь чистая"})"
         )
     }
 
@@ -350,38 +381,36 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Apply current volume + preamp + balance to the player.
      *
-     *  КАК В ПРОШЛОЙ ВЕРСИИ: громкость ставится и напрямую активному плееру
-     *  (MediaPlayer.setVolume), и движку. Прямой вызов делаем только когда
-     *  движок свободен от фейдов/кроссфейда — в эти моменты громкостью владеет
-     *  огибающая, и прямой set дал бы «щелчок» на полную громкость посреди
-     *  плавного старта. */
+     *  ПОЛНАЯ ПЕРЕДЕЛКА (звук больше не «скачет»): единственный писатель
+     *  MediaPlayer.setVolume в приложении — DualPlayerEngine.applyVolume.
+     *  Раньше здесь был ВТОРОЙ прямой вызов mediaPlayer?.setVolume — он
+     *  соревновался с огибающей движка (фейд/кроссфейд/duck) и давал те самые
+     *  «скакнуло и вернулось» / «осталось скачком»: два источника писали в один
+     *  плеер несогласованные значения. Теперь громкость однажды сводится в пару
+     *  L/R (слайдер × preamp × баланс) и передаётся движку — дальше её считает
+     *  только движок, вместе со всеми своими множителями. */
     private fun applyVolumeWithBalance() {
         val (left, right) = currentUserVolumePair()
-        if (!dualEngine.isTransitionRunning() && dualEngine.currentMasterEnvelope() >= 0.999f) {
-            try { mediaPlayer?.setVolume(left, right) } catch (_: Exception) {}
-        }
         dualEngine.setUserVolume(left, right)
         AppLogger.debugThrottled("volume-apply", 500L, "Громкость") {
-            "Применена громкость: L=%.3f R=%.3f (слайдер %d%%, preamp %.1f дБ, баланс %+.2f, источник: MusicViewModel.currentUserVolumePair)"
+            "Применена громкость: L=%.3f R=%.3f (слайдер %d%%, preamp %.1f дБ, баланс %+.2f) — " +
+                "единый путь: MusicViewModel.applyVolumeWithBalance → DualPlayerEngine.setUserVolume"
                 .format(left, right, (_volume.value * 100).toInt(), _preampGain.value, _audioBalance.value)
         }
     }
 
-    /** Прямая установка громкости активному плееру (для фейдов сна/утки). */
+    /** Временный множитель громкости (0..1): затухание таймера сна, восстановление
+     *  после аудиофокуса. ПОЛНАЯ ПЕРЕДЕЛКА: раньше множитель ставился НАПРЯМУЮ в
+     *  mediaPlayer.setVolume В ОБХОД движка — второй писатель громкости перебивал
+     *  огибающую (сон-фейд vs кроссфейд vs duck) и громкость «скакала» туда-обратно.
+     *  Теперь множитель живёт в движке и входит в его единую формулу
+     *  user × duck × fraction × огибающая. */
     private fun applyPlaybackVolume(fraction: Float) {
-        val (left, right) = currentUserVolumePair()
-        // Плеер может быть ещё не подготовлен (prepareAsync идёт) — setVolume на
-        // таком плеере кидает IllegalStateException. Например: таймер сна с
-        // затуханием тикает, а пользователь в этот момент переключил трек.
-        try {
-            mediaPlayer?.setVolume(
-                (left * fraction).coerceIn(0f, 1f),
-                (right * fraction).coerceIn(0f, 1f)
-            )
-        } catch (_: Exception) {}
+        dualEngine.setPlaybackFraction(fraction)
         AppLogger.debugThrottled("volume-direct", 500L, "Громкость") {
-            "Прямая громкость активному плееру: множитель %.2f → L=%.3f R=%.3f (источник: MusicViewModel.applyPlaybackVolume)"
-                .format(fraction, left * fraction, right * fraction)
+            "Временный множитель громкости: %.2f (таймер сна/аудиофокус) — применён через " +
+                "DualPlayerEngine.setPlaybackFraction, окончательную громкость считает движок"
+                .format(fraction)
         }
     }
 
@@ -437,6 +466,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun prepareEffectsForSession(sessionId: Int) {
         if (sessionId <= 0) return
+        // EQ выключен — готовить эффект нечего: цепь остаётся чистой (без AudioEffect).
+        if (!_eqEnabled.value) {
+            releasePendingEffects()
+            AppLogger.d(
+                "Эффекты",
+                "EQ выключен — под сессию $sessionId эффект не готовится, аудио-цепь остаётся " +
+                    "чистой (только MediaPlayer → STREAM_MUSIC)"
+            )
+            return
+        }
         if (pendingEqSessionId == sessionId && pendingEqualizer != null) {
             try { pendingEqualizer?.enabled = _eqEnabled.value } catch (_: Exception) {}
             return
@@ -472,7 +511,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val toSession = pendingEqSessionId
         try { androidEqualizer?.release() } catch (_: Exception) {}
         androidEqualizer = pendingEqualizer
-        eqSessionId = pendingEqSessionId
+        // EQ выключен → pendingEqualizer == null: подмена проходит «вхолостую»,
+        // объекты не создаются — звук после кроссфейда идёт по чистой цепи.
+        eqSessionId = if (toSession >= 0) toSession else -1
         pendingEqualizer = null
         pendingEqSessionId = -1
         // Переприменяем настройки: пока шёл кроссфейд, пользователь мог менять EQ.
@@ -484,12 +525,31 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         AppLogger.event(
             "Эффекты",
             "Кроссфейд завершён: подмена эквалайзера в тихой точке " +
-                "(сессия $fromSession → $toSession, EQ=${if (_eqEnabled.value) "вкл" else "выкл"}); " +
+                "(сессия $fromSession → $toSession, EQ=${if (_eqEnabled.value) "вкл" else "выкл, объект не существует — цепь чистая"}); " +
                 deviceAudioSnapshot() + " — если звучание изменилось, сопоставьте с этой записью"
         )
     }
 
     private fun attachEqualizerToSession(sessionId: Int) {
+        // ПРИНЦИП «ЧИСТОЙ ЦЕПИ»: с выключенным эквалайзером объект НЕ создаётся
+        // вовсе. Раньше здесь всегда создавался Equalizer (enabled=false) — объект
+        // в цепи заставлял часть прошивок (Xiaomi + Dolby Atmos) держать свою
+        // обработку активной, и звук «менялся» то на низких громкостях, то после
+        // переходов. Теперь при выключенном EQ просто следим, чтобы в цепи не
+        // осталось старых эффектов, и выходим.
+        if (!_eqEnabled.value) {
+            releasePendingEffects()
+            if (androidEqualizer != null) {
+                try { androidEqualizer?.release() } catch (_: Exception) {}
+                androidEqualizer = null
+                eqSessionId = -1
+                AppLogger.d("Эффекты", "EQ выключен: остатки эффектов прошлой сессии освобождены, цепь чистая (сессия $sessionId)")
+            } else {
+                AppLogger.d("Эффекты", "EQ выключен — эффект не создаётся, аудио-цепь чистая (сессия $sessionId)")
+            }
+            return
+        }
+
         // Эквалайзер уже висит на этой сессии — просто переприменяем уровни:
         // пересоздание посреди кроссфейда звучало бы как «сброс на базовые настройки».
         if (androidEqualizer != null && eqSessionId == sessionId) {
@@ -2561,7 +2621,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (old.useWavySeekBar != settings.useWavySeekBar)   changes += "волнистый ползунок=${settings.useWavySeekBar}"
         if (old.coloredPlayerButtons != settings.coloredPlayerButtons) changes += "кнопки в цвет трека=${settings.coloredPlayerButtons}"
         if (old.coloredQueuePanel != settings.coloredQueuePanel)       changes += "панель очереди в цвет трека=${settings.coloredQueuePanel}"
-        if (old.compactEqualizer != settings.compactEqualizer)         changes += "компактный эквалайзер=${settings.compactEqualizer}"
         if (old.shuffleEnabled != settings.shuffleEnabled)   changes += "перемешивание=${settings.shuffleEnabled}"
         if (old.repeatMode != settings.repeatMode)           changes += "повтор=${settings.repeatMode.name}"
         if (old.crossfadeDuration != settings.crossfadeDuration) changes += "кроссфейд=${settings.crossfadeDuration}мс"

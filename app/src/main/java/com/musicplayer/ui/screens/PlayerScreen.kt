@@ -1073,7 +1073,7 @@ fun TrackSettingsOverlay(
                         if (song != null) {
                             add(SheetAction(Icons.Rounded.Lyrics, "Редактор текста", "Тайминги строк и слов вручную") { onEditLyrics() })
                         }
-                        add(SheetAction(Icons.Rounded.Equalizer, "Эквалайзер", "Пресеты, полосы частот, стерео и баланс") { showEqualizerSheet = true })
+                        add(SheetAction(Icons.Rounded.Equalizer, "Эквалайзер", "Пресеты, полосы частот, preamp и баланс") { showEqualizerSheet = true })
                         add(SheetAction(Icons.Rounded.AddAlert, "Поставить на звонок", "Сделать этот трек мелодией входящего вызова") { onSetRingtone() })
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1097,7 +1097,6 @@ fun TrackSettingsOverlay(
         ) {
             EqualizerSheetContent(
                 viewModel = viewModel,
-                compact = settings.compactEqualizer,
                 onDismiss = { showEqualizerSheet = false }
             )
         }

@@ -130,7 +130,8 @@ fun SettingsScreen(
     onStatsClick: () -> Unit = {},
     onTopBarClick: () -> Unit = {},
     onFontClick: () -> Unit = {},
-    onAboutClick: () -> Unit = {}
+    onAboutClick: () -> Unit = {},
+    onEqualizerClick: () -> Unit = {}
 ) {
     LaunchedEffect(Unit) {
         AppLogger.ui(
@@ -241,7 +242,7 @@ fun SettingsScreen(
                     onSort = { showSortSheet = true },
                     onWavySeekBar = { viewModel.updateSettings(settings.copy(useWavySeekBar = !settings.useWavySeekBar)) },
                     onColoredButtons = { viewModel.updateSettings(settings.copy(coloredPlayerButtons = !settings.coloredPlayerButtons)) },
-                    onCompactEqualizer = { viewModel.updateSettings(settings.copy(compactEqualizer = !settings.compactEqualizer)) }
+                    onEqualizer = onEqualizerClick
                 )
             }
 
@@ -332,19 +333,16 @@ fun SettingsScreen(
                     }
                 )
                 SettingsGroupDivider()
-                SettingsSwitchItem(
-                    icon = Icons.Rounded.UnfoldLess,
+                // НОВАЯ КНОПКА-ПЕРЕКЛЮЧАТЕЛЬ вместо старого тумблера «Компактный
+                // эквалайзер»: компактная раскладка теперь единственная (по умолчанию),
+                // а эта кнопка открывает эквалайзер КАК ПОЛНОЭКРАННОЕ МЕНЮ —
+                // на весь экран и всю ширину, с умеренными кнопками.
+                SettingsNavigationItem(
+                    icon = Icons.Rounded.Equalizer,
                     iconBg = MaterialTheme.colorScheme.secondary,
-                    title = "Компактный эквалайзер",
-                    subtitle = if (settings.compactEqualizer) {
-                        "Экспериментально: интерфейс подстраивается под экран и не скроллится"
-                    } else {
-                        "Экспериментально: обычный прокручиваемый интерфейс эквалайзера"
-                    },
-                    checked = settings.compactEqualizer,
-                    onCheckedChange = {
-                        viewModel.updateSettings(settings.copy(compactEqualizer = it))
-                    }
+                    title = "Эквалайзер на весь экран",
+                    subtitle = "Полноэкранное меню: полосы, пресеты, preamp и баланс на всю ширину — без громоздких кнопок",
+                    onClick = onEqualizerClick
                 )
                 SettingsGroupDivider()
                 SettingsSortItem(
@@ -615,7 +613,7 @@ private fun SettingsSearchResults(
     onSort: () -> Unit,
     onWavySeekBar: () -> Unit,
     onColoredButtons: () -> Unit,
-    onCompactEqualizer: () -> Unit
+    onEqualizer: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val entries = listOf(
@@ -624,7 +622,7 @@ private fun SettingsSearchResults(
         Triple("Верхняя панель", "Стиль, фон и поведение шапки", Icons.Rounded.Tune) to onTopBar,
         Triple("Анимации", "Плавность и поведение элементов", Icons.Rounded.AutoAwesome) to onAnimations,
         Triple("Переходы", "Кроссфейд и смена треков", Icons.Rounded.SwapHoriz) to onTransitions,
-        Triple("Компактный эквалайзер", "Экспериментальный интерфейс без прокрутки — открывается из карточки песни", Icons.Rounded.UnfoldLess) to onCompactEqualizer,
+        Triple("Эквалайзер", "Полноэкранное меню: полосы, пресеты, preamp и баланс — компактная раскладка", Icons.Rounded.Equalizer) to onEqualizer,
         Triple("Сортировка", "Название, исполнитель, альбом, длительность и дата добавления", Icons.Rounded.Sort) to onSort,
         Triple("Волнистый ползунок", "Анимированный seek bar в плеере", Icons.Rounded.ShowChart) to onWavySeekBar,
         Triple("Кнопки в цвет трека", "Раскраска кнопок плеера под обложку", Icons.Rounded.Colorize) to onColoredButtons,

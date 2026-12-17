@@ -109,6 +109,46 @@ object AppLogger {
     /** Снимок журнала для UI (хронологический, новые записи в конце). */
     val entries: StateFlow<List<LogEntry>> = _entries
 
+    // ── Дебаунс эмиссии снимков в UI (анти-микрозависания) ───────────────────────
+    // Раньше КАЖДАЯ строка журнала пересобирала список (до 3000 записей) и
+    // переизлучала StateFlow — при всплесках (кроссфейд + опрос громкости +
+    // эквалайзер) панель логов рекомпозировалась десятки раз в секунду и сама
+    // порождала кадры по 100–300 мс. Теперь буфер пополняется КАЖДОЙ записью
+    // (источник истиности не тронут, экспорт читает буфер целиком), а снимок в
+    // UI излучается не чаще раза в 120 мс — пачками. Ни одна запись не теряется.
+    private val emitHandler: android.os.Handler? by lazy {
+        try {
+            if (android.os.Looper.getMainLooper() != null) {
+                android.os.Handler(android.os.Looper.getMainLooper())
+            } else null
+        } catch (_: Throwable) {
+            // Нет main-looper (юнит-тесты) — эмиссия без дебаунса.
+            null
+        }
+    }
+    @Volatile private var emissionScheduled = false
+    private val emitRunnable = Runnable {
+        emissionScheduled = false
+        _entries.value = synchronized(buffer) { buffer.toList() }
+    }
+
+    private fun requestEntriesEmission() {
+        val handler = emitHandler
+        if (handler == null) {
+            // Тестовое окружение: излучаем сразу.
+            _entries.value = synchronized(buffer) { buffer.toList() }
+            return
+        }
+        if (emissionScheduled) return
+        emissionScheduled = true
+        try {
+            handler.postDelayed(emitRunnable, EMIT_DEBOUNCE_MS)
+        } catch (_: Throwable) {
+            emissionScheduled = false
+            _entries.value = synchronized(buffer) { buffer.toList() }
+        }
+    }
+
     // ── Основные методы ───────────────────────────────────────────────────────
 
     /** Универсальная запись в журнал (и в Logcat — для adb bugreport).
@@ -192,11 +232,9 @@ object AppLogger {
     }
 
     private fun append(entry: LogEntry) {
-        val snapshot: List<LogEntry>
         synchronized(buffer) {
             buffer.addLast(entry)
             while (buffer.size > MAX_ENTRIES) buffer.removeFirst()
-            snapshot = buffer.toList()
         }
         // Последнее действие приложения — контекст для записей о зависаниях
         // (JankMonitor приписывает его к медленному кадру). Сами записи о
@@ -206,7 +244,9 @@ object AppLogger {
             lastActivityText = "${entry.tag}: ${entry.message}"
             lastActivityOrigin = entry.origin
         }
-        _entries.value = snapshot
+        // UI-снимок — пачкой (не чаще раза в EMIT_DEBOUNCE_MS): сами записи
+        // ВСЕГДА попадают в буфер, Debounce затрагивает только рекомпозицию панели.
+        requestEntriesEmission()
     }
 
     /** Последняя запись журнала — «что делало приложение» в момент зависания. */
@@ -454,7 +494,15 @@ object AppLogger {
     /** Полная очистка журнала (кнопка в панели логов). */
     fun clear() {
         synchronized(buffer) { buffer.clear() }
+        // Немедленная эмиссия пустого списка: ожидающий дебаунс-тик допишет
+        // пустой буфер тем же результатом, так что снимок остаётся согласованным.
+        emissionScheduled = false
         _entries.value = emptyList()
         i(SELF_TAG, "Журнал очищен пользователем")
+    }
+
+    private companion object {
+        /** Минимальная пауза между снимками журнала для UI (мс). */
+        const val EMIT_DEBOUNCE_MS = 120L
     }
 }

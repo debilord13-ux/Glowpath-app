@@ -64,14 +64,18 @@ val EQ_PRESETS = listOf(
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Equalizer Screen (полноэкранный; открытие — из карточки песни)
+// Equalizer Screen (полноэкранное меню; открытие — из настроек «Эквалайзер на весь экран»)
+//
+// СТАРАЯ ПРОКРУЧИВАЕМАЯ РАСЛАДКА УДАЛЕНА: по умолчанию и без вариантов
+// используется компактная раскладка без прокрутки. Кнопки умеренные
+// (полосы 120–200 дп), а всё свободное место остаётся воздухом снизу —
+// интерфейс на всю ширину экрана, но не «громоздкий».
 // ─────────────────────────────────────────────────────────────────────────────
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EqualizerScreen(
     viewModel: MusicViewModel,
-    compact: Boolean,
     onBack: () -> Unit
 ) {
     val c = MaterialTheme.colorScheme
@@ -79,7 +83,8 @@ fun EqualizerScreen(
     LaunchedEffect(Unit) {
         AppLogger.ui(
             "Эквалайзер",
-            "10 полос частот, пресеты, preamp, баланс, сброс/сохранение; 3D и чип «Стерео» убраны — место отдано полосам",
+            "полноэкранное меню: 10 полос частот (умеренные кнопки, воздух снизу), пресеты, preamp, баланс; " +
+                "старая прокручиваемая раскладка удалена — компактная по умолчанию; 3D и чип «Стерео» убраны",
             "EqualizerScreen"
         )
     }
@@ -186,36 +191,15 @@ fun EqualizerScreen(
             Spacer(Modifier.width(8.dp))
         }
 
-        if (compact) {
-            // Компактный экспериментальный режим: весь функционал, БЕЗ прокрутки.
-            // Полосы частот растягиваются на всё свободное место (взвешенный блок),
-            // поэтому пустот посреди экрана нет ни на телефоне, ни на планшете.
-            EqualizerUnifiedBody(
-                gains = gains,
-                enabled = enabled,
-                bandsFillHeight = true,
-                bandSliderHeight = 0.dp,
-                onGainChange = onGainChange,
-                preampGain = preampGain,
-                audioBalance = audioBalance,
-                onPreampChange = onPreampChange,
-                onBalanceChange = onBalanceChange,
-                selectedPresetName = selectedPreset.name,
-                onApplyPreset = { preset -> applyPreset(preset) },
-                onReset = onReset,
-                onSave = onSave,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            // Чип «Стерео» убран: его место отдано полосам частот (высота полос
-            // увеличена), ничего на экране не обрезается и не переносится.
-            val bandHeight = (maxHeight * 0.40f).coerceIn(200.dp, 360.dp)
+        BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+            // Компактная раскладка БЕЗ прокрутки — единственная (старая прокручиваемая удалена).
+            // Полосы умеренной высоты (120–200 дп), чтобы кнопки не выглядели громоздкими:
+            // весь остаток экрана остаётся воздухом снизу (Spacer weight), а не растягивает
+            // элементы на всю высоту.
+            val bandHeight = (maxHeight * 0.26f).coerceIn(120.dp, 200.dp)
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp),
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 EqualizerUnifiedBody(
                     gains = gains,
@@ -233,22 +217,20 @@ fun EqualizerScreen(
                     onSave = onSave,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(Modifier.height(24.dp))
+                // Воздух снизу: лучше свободное место, чем растянутые кнопки.
+                Spacer(Modifier.weight(1f))
             }
         }
-        } // else — обычный прокручиваемый режим
     }
 }
 
 /**
- * Единая раскладка эквалайзера — используется и на полноэкранном экране, и в
- * шторке из карточки песни, и в компактном, и в обычном режимах.
+ * Единая раскладка эквалайзера — используется и в полноэкранном меню, и в
+ * шторке из карточки песни (компактная раскладка — единственная, старая
+ * прокручиваемая удалена).
  *
- * Порядок блоков (как в привычном интерфейсе): полосы частот → пресеты →
- * предусиление/баланс → сброс/сохранение → профиль.
- * Полосы — главный элемент: в компактном режиме (bandsFillHeight) они
- * растягиваются на ВСЁ свободное место через weight, поэтому пустот
- * посреди экрана нет ни на телефоне, ни на планшете.
+ * Порядок блоков: полосы частот → пресеты → предусиление/баланс →
+ * сброс/сохранение → профиль.
  */
 @Composable
 private fun EqualizerUnifiedBody(
@@ -640,7 +622,6 @@ fun EqKnobCard(
 @Composable
 fun EqualizerSheetContent(
     viewModel: MusicViewModel,
-    compact: Boolean,
     onDismiss: () -> Unit
 ) {
     val c = MaterialTheme.colorScheme
@@ -648,7 +629,7 @@ fun EqualizerSheetContent(
     LaunchedEffect(Unit) {
         AppLogger.ui(
             "Эквалайзер (шторка)",
-            "та же раскладка в шторке из карточки песни: полосы, пресеты, preamp, баланс; 3D и чип «Стерео» убраны",
+            "компактная раскладка (единственная, старая прокручиваемая удалена): полосы, пресеты, preamp, баланс; 3D и чип «Стерео» убраны",
             "EqualizerSheetContent"
         )
     }
@@ -683,25 +664,16 @@ fun EqualizerSheetContent(
         }
     }
 
-    // Шторка из карточки песни использует ту же раскладку, что и полноэкранный
-    // эквалайзер: экспериментальный переключатель «Компактный эквалайзер»
-    // действует и здесь. Раньше из карточки всегда открывался старый
-    // прокручиваемый вариант, даже когда настройка включена.
+    // Шторка из карточки песни использует ту же компактную раскладку без прокрутки
+    // (старый прокручиваемый вариант УДАЛЁН): полосы частоты растягиваются на всё
+    // свободное место шторки через weight — без пустот и без обрезок.
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
     ) {
-        val sheetMaxHeight = maxHeight
         Column(
-            modifier = if (compact) {
-                Modifier.fillMaxSize()
-            } else {
-                Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 20.dp)
-            },
+            modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // ── Шапка: название, пресет и выключатель ──────────────────────
@@ -726,10 +698,8 @@ fun EqualizerSheetContent(
             EqualizerUnifiedBody(
                 gains = gains,
                 enabled = enabled,
-                bandsFillHeight = compact,
-                // Чип «Стерео» убран — его место отдано полосам: высота полос
-                // в шторке увеличена (0.30 → 0.36 высоты шторки).
-                bandSliderHeight = (sheetMaxHeight * 0.36f).coerceIn(170.dp, 300.dp),
+                bandsFillHeight = true,
+                bandSliderHeight = 0.dp,
                 onGainChange = onGainChange,
                 preampGain = preampGain,
                 audioBalance = audioBalance,
@@ -759,11 +729,7 @@ fun EqualizerSheetContent(
                     viewModel.setEqEnabled(enabled)
                     onDismiss()
                 },
-                modifier = if (compact) {
-                    Modifier.fillMaxSize().padding(horizontal = 16.dp)
-                } else {
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-                },
+                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             )
         }
     }

@@ -39,6 +39,9 @@ object DeviceVolumeObserver {
 
     @Volatile private var running = false
     private var appContext: Context? = null
+    /** Кэшированный AudioManager: раньше getSystemService выполнялся на КАЖДОМ
+     *  тике (каждые 400 мс) — лишний binder-вызов и аллокация на фоне. */
+    private var audioManager: AudioManager? = null
     private var lastIndex = -1
     private var lastMax = -1
     private var lastMute = false
@@ -60,6 +63,7 @@ object DeviceVolumeObserver {
         if (running) return
         appContext = context.applicationContext
         val am = appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        audioManager = am
         running = true
         lastIndex = am.getStreamVolume(AudioManager.STREAM_MUSIC)
         lastMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
@@ -79,6 +83,7 @@ object DeviceVolumeObserver {
         if (!running) return
         running = false
         handler.removeCallbacks(tick)
+        audioManager = null
         AppLogger.event(
             "Громкость устройства",
             "Наблюдатель остановлен (окно логов закрыто) — метод: DeviceVolumeObserver.stop"
@@ -86,7 +91,9 @@ object DeviceVolumeObserver {
     }
 
     private fun check() {
-        val am = appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        // AudioManager закэширован на старте: тик делает только два binder-вызова
+        // (getStreamVolume/isStreamMute) без лишних getSystemService и аллокаций.
+        val am = audioManager ?: appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         val index = am.getStreamVolume(AudioManager.STREAM_MUSIC)
         val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         val mute = am.isStreamMute(AudioManager.STREAM_MUSIC)
