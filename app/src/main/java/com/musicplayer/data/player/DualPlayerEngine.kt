@@ -74,6 +74,11 @@ class DualPlayerEngine(private val context: Context) {
      *  чтобы duck работал и во время кроссфейда. */
     private var duckFactor: Float = 1f
 
+    /** Последняя применённая громкость ИСХОДЯЩЕГО плеера кроссфейда (0..1).
+     *  Нужна, чтобы при отмене кроссфейда погасить исходящий плеер плавно,
+     *  начиная с фактической громкости, а не со слепой единицы. */
+    private var lastOutgoingVolume: Float = 1f
+
     var onPlayerSwapped: ((masterPlayer: MediaPlayer) -> Unit)? = null
 
     /**
@@ -205,12 +210,66 @@ class DualPlayerEngine(private val context: Context) {
     }
 
     fun cancelNext() {
+        val wasRunning = transitionRunning
         transitionJob?.cancel()
         transitionRunning = false
         nextPrepared = false
-        releaseQuiet(playerB)
+        val outgoing = playerB
         playerB = null
+        if (outgoing != null && wasRunning) {
+            // Отмена РАБОТАЮЩЕГО кроссфейда. МГНОВЕННЫЙ release() исходящего плеера,
+            // когда другой плеер УЖЕ играет, на Xiaomi/Redmi портит эффект-чейн:
+            // «испорченный» звук в новом треке, который лечится только
+            // выключением-включением воспроизведения (см. комментарий у
+            // OUTGOING_RELEASE_GRACE_MS — ровно этот сценарий попал в журнал
+            // 17.12: перемотка на 79 с прервала кроссфейд в «передышке»,
+            // исходящий плеер улетел в release посреди активного микса,
+            // и на последующих треках пользователь услышал изменённый звук).
+            // Поэтому гасим исходящий ПЛАВНО и освобождаем после той же передышки,
+            // что и при штатном завершении кроссфейда.
+            AppLogger.d(
+                "Переход",
+                "Отмена во время кроссфейда — исходящий плеер глушится плавно, release через " +
+                    "${OUTGOING_RELEASE_GRACE_MS} мс (защита эффект-чейна Xiaomi)"
+            )
+            scope.launch { fadeOutAndReleaseCancelled(outgoing, lastOutgoingVolume) }
+        } else {
+            releaseQuiet(outgoing)
+        }
         playerA?.let { applyVolume(it, masterEnvelope) }
+    }
+
+    /**
+     * Плавное глушение и освобождение плеера отменённого кроссфейда.
+     * Вызывается ТОЛЬКО в scope движка (Main). Глушение стартует от последней
+     * применённой громкости исходящего ([fromVolume]); если отмена
+     * случилась в «передышке» после фейда — плеер уже молчит (isPlaying=false),
+     * и лишний ramp не нужен: сразу передышка и release.
+     */
+    private suspend fun fadeOutAndReleaseCancelled(player: MediaPlayer, fromVolume: Float) {
+        val wasPlaying = try { player.isPlaying } catch (_: Exception) { false }
+        if (wasPlaying) {
+            try {
+                val from = fromVolume.coerceIn(0f, 1f)
+                val fadeMs = 150L
+                val start = SystemClock.uptimeMillis()
+                while (true) {
+                    val t = ((SystemClock.uptimeMillis() - start).toFloat() / fadeMs).coerceIn(0f, 1f)
+                    val v = from * (1f - t)
+                    try { player.setVolume(v, v) } catch (_: Exception) { break }
+                    if (t >= 1f) break
+                    delay(16)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        try { delay(OUTGOING_RELEASE_GRACE_MS) } catch (_: Exception) {}
+        AppLogger.d(
+            "Переход",
+            "Исходящий плеер отменённого кроссфейда освобождён (плавное глушение + передышка " +
+                "${OUTGOING_RELEASE_GRACE_MS} мс) — release не попал в активный микс"
+        )
+        releaseQuiet(player)
     }
 
     fun notifyMasterReleased() {
@@ -271,6 +330,9 @@ class DualPlayerEngine(private val context: Context) {
         // Скорость — только после start(), иначе см. примечание в шапке класса.
         if (playbackSpeed != 1f) applySpeed(nextPlayer)
 
+        // Исходящий в момент старта кроссфейда играет на полной громкости мастера.
+        lastOutgoingVolume = 1f
+
         val fadeMs = settings.durationMs.toLong().coerceAtLeast(0L)
 
         if (fadeMs <= 0L) {
@@ -306,15 +368,23 @@ class DualPlayerEngine(private val context: Context) {
         // и тогда после кроссфейда оставалась секунда «провисания».
         var effectiveFadeMs = fadeMs
 
+        // Флаг «исходящий уже кончился»: запись в журнал — ОДИН раз на переход.
+        // Раньше при elapsed+350 >= fadeMs сжатие становилось фиктивным (клампилось
+        // обратно в fadeMs), условие effectiveFadeMs == fadeMs оставалось истинным,
+        // и сообщение спамило на каждой итерации (в журнале пользователя — 9–12
+        // одинаковых строк подряд на каждом кроссфейде).
+        var earlyEndHandled = false
+
         while (true) {
             val elapsed = SystemClock.uptimeMillis() - startAt
 
             // Исходящий плеер уже закончил реальное аудио? Не тянем тишину до
             // конца настройки — сжимаем остаток фейда, чтобы новый трек быстро
             // дошёл до полной громкости.
-            if (effectiveFadeMs == fadeMs && elapsed > EARLY_END_GUARD_MS) {
+            if (!earlyEndHandled && elapsed > EARLY_END_GUARD_MS) {
                 val outgoingAlive = try { playerB?.isPlaying == true } catch (_: Exception) { false }
                 if (!outgoingAlive) {
+                    earlyEndHandled = true
                     effectiveFadeMs = (elapsed + EARLY_END_COMPRESS_MS).coerceAtMost(fadeMs)
                     AppLogger.d("Переход", "Исходящий трек кончился раньше фейда — остаток сжат до $effectiveFadeMs мс")
                 }
@@ -324,6 +394,7 @@ class DualPlayerEngine(private val context: Context) {
 
             val volIn = fadeIn(progress, settings.curveIn)
             val volOut = fadeOut(progress, settings.curveOut)
+            lastOutgoingVolume = volOut
 
             try {
                 applyVolume(playerA, volIn)

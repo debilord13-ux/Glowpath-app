@@ -86,7 +86,11 @@ class TransitionController(private val engine: DualPlayerEngine) {
             while (isActive) {
                 val pos = getPositionMs().coerceAtLeast(0L)
 
-                if (!prebuffered && pos >= prebufferPoint) {
+                if (!prebuffered && pos >= prebufferPoint && !engine.isTransitionRunning()) {
+                    // Гард isTransitionRunning: предбуферизация вызывает prepareNext,
+                    // который делает releaseQuiet(playerB) — а во время идущего
+                    // кроссфейда playerB — это исходящий плеер. Его release посреди
+                    // активного микса портит эффект-чейн (Xiaomi/Redmi).
                     AppLogger.d("Переход", "Предбуферизация следующего трека запущена")
                     engine.prepareNext(nextSong.uri)
                     prebuffered = true
@@ -153,6 +157,28 @@ class TransitionController(private val engine: DualPlayerEngine) {
     fun cancelPendingTransition() {
         cancelScheduler()
         engine.cancelNext()
+    }
+
+    /**
+     * Отменяет только ЗАПЛАНИРОВАННЫЙ (ещё не начавшийся) переход.
+     *
+     * ИДУЩИЙ кроссфейд сознательно НЕ трогаем — его убой означает мгновенный
+     * release() исходящего плеера посреди активного микса (порча эффект-чейна
+     * на Xiaomi/Redmi: «испорченный» звук в новом треке) плюс потеря
+     * подготовленного эквалайзера. Перемотка даёт идущему кроссфейду корректно
+     * завершиться: он сам освободит исходящий плеер с передышкой, подменит
+     * эквалайзер в тихой точке и пересоберёт расписание от новой позиции.
+     */
+    fun cancelScheduledTransitionOnly() {
+        cancelScheduler()
+        if (!engine.isTransitionRunning()) {
+            engine.cancelNext()
+        } else {
+            AppLogger.d(
+                "Переход",
+                "Перемотка при идущем кроссфейде — кроссфейд не прерываем, ждём его штатного завершения"
+            )
+        }
     }
 
     private fun cancelScheduler() {

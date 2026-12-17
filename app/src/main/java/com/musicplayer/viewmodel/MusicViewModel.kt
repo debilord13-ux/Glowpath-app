@@ -1663,9 +1663,19 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Планирует автопереход-кроссфейд к следующему треку (если включено). */
     private fun scheduleNextTransition(currentSong: Song) {
-        // Расписание пересобирается — эффекты под прежний переходный плеер
-        // больше не нужны (сам плеер будет создан заново).
-        releasePendingEffects()
+        // Расписание пересобирается — эффекты под прежний переходный плеер больше
+        // не нужны (сам плеер будет создан заново). ИСКЛЮЧЕНИЕ: если кроссфейд
+        // СЕЙЧАС идёт (перемотка посреди него), его подготовленный эквалайзер
+        // нужен для подмены в тихой точке — не трогаем, иначе после фейда
+        // эквалайзер останется на старой (уже мёртвой) сессии.
+        if (!dualEngine.isTransitionRunning()) {
+            releasePendingEffects()
+        } else {
+            AppLogger.d(
+                "Эффекты",
+                "Кроссфейд в процессе — подготовленный эквалайзер не трогаем (нужен для подмены после фейда)"
+            )
+        }
         val settings = _transitionSettings.value
         if (settings.mode == TransitionMode.NONE || _settings.value.repeatMode == RepeatMode.ONE) {
             // Повтор одного трека играется сам собой (isLooping) — переход «в самого себя»
@@ -2038,9 +2048,24 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun seekTo(position: Long) {
-        AppLogger.d("Воспроизведение", "Перемотка: ${position / 1000} с")
-        // Перемотка прерывает запланированный переход
-        transitionCtrl.cancelPendingTransition()
+        val crossfadeInFlight = dualEngine.isTransitionRunning()
+        AppLogger.d(
+            "Воспроизведение",
+            "Перемотка: ${position / 1000} с" +
+                if (crossfadeInFlight) {
+                    " (кроссфейд в процессе — НЕ прерываем: мгновенный release исходящего плеера " +
+                        "посреди микса портит звук на Xiaomi; кроссфейд завершится сам)"
+                } else {
+                    ""
+                }
+        )
+        // Перемотка отменяет только ЗАПЛАНИРОВАННЫЙ переход. Идущий кроссфейд не
+        // убиваем: его отмена означала мгновенный release() исходящего плеера
+        // посреди активного микса (порча эффект-чейна на Xiaomi — именно это
+        // дало «изменившийся звук» в журнале 17.12) плюс потерю подготовленного
+        // эквалайзера. Кроссфейд сам корректно завершится: освободит исходящий
+        // плеер с передышкой, подменит эквалайзер и пересоберёт расписание.
+        transitionCtrl.cancelScheduledTransitionOnly()
         // Перемотка посреди фейда переключения отменяет сам фейд: пользователь
         // решил остаться/разобраться на этом треке — громкость возвращаем сразу.
         if (switchFadeJob?.isActive == true) {
